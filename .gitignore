@@ -1,0 +1,27 @@
+﻿# Rust build artifacts
+# Cargo.lock is retained for reproducible application builds.
+target/
+
+# Portable output and local runtime directories
+dist/
+logs/
+data/
+
+# Environment and local settings
+*.env
+settings.json
+
+# MiniGit metadata and artifacts
+.minigit/
+_meta.json
+**/board.html
+**/user_tests.json
+**/user_decisions.json
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
