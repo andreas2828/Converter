@@ -97,49 +97,59 @@ impl BackendSelection {
         let pending = checking && !self.cpu_pinned();
         let label = if pending { "Checking..." } else { selected.label() };
         let normal = ui.visuals().text_color();
-        let color = if pending { normal } else { selected.text_color(available, normal) };
+        let color = if pending {
+            crate::ui_style::midnight::TEXT_MUTED
+        } else {
+            selected.text_color(available, normal)
+        };
         let mut clicked = None;
-        ui.horizontal(|ui| {
-            ui.label("Processing unit");
-            ui.spacing_mut().icon_width = 12.0;
-            ui.spacing_mut().icon_spacing = 2.0;
-            let font = egui::TextStyle::Button.resolve(ui.style());
-            let text_width = ui.painter().layout(
-                label.to_owned(), font, normal, f32::INFINITY,
-            ).size().x;
-            let width = text_width + ui.spacing().icon_width + ui.spacing().icon_spacing
-                + 2.0 * ui.spacing().button_padding.x;
-            egui::ComboBox::from_id_salt("conversion_processing_unit")
-                .width(width)
-                .wrap_mode(egui::TextWrapMode::Extend)
-                .selected_text(egui::RichText::new(label).color(color))
-                .show_ui(ui, |ui| {
-                    for choice in Self::choices(available, checking) {
-                        if ui.selectable_label(!pending && choice == selected,
-                            egui::RichText::new(choice.label()).color(choice.text_color(available, normal)),
-                        ).clicked() {
-                            clicked = Some(choice);
-                        }
+
+        ui.label(
+            egui::RichText::new("Processing unit")
+                .color(crate::ui_style::midnight::TEXT_MUTED),
+        );
+        let width = ui.available_width().max(80.0);
+        egui::ComboBox::from_id_salt("conversion_processing_unit")
+            .width(width)
+            .selected_text(egui::RichText::new(label).color(color))
+            .show_ui(ui, |ui| {
+                for choice in Self::choices(available, checking) {
+                    if ui
+                        .selectable_label(
+                            !pending && choice == selected,
+                            egui::RichText::new(choice.label())
+                                .color(choice.text_color(available, normal)),
+                        )
+                        .clicked()
+                    {
+                        clicked = Some(choice);
                     }
-                });
-        });
+                }
+            });
         let changed = clicked.is_some_and(|choice| self.choose(choice, available));
-        if changed { ui.ctx().request_repaint(); }
+        if changed {
+            ui.ctx().request_repaint();
+        }
         changed
     }
 }
 
 impl super::ConverterApp {
     pub(super) fn show_processing_unit(&mut self, ui: &mut egui::Ui) {
-        let available = self.ffmpeg.verified().map(|ffmpeg| {
-            self.gpu.backends_for_format(ffmpeg, self.conversion.output_format)
-        }).unwrap_or_default();
-        let checking = self.ffmpeg.is_busy() || self.gpu.is_busy()
-            || self.ffmpeg.verified().is_some_and(|ffmpeg| {
-                !self.gpu.is_settled_for_format(
-                    ffmpeg, self.conversion.output_format, &self.conversion.controls,
-                )
-            });
+        let (available, checking) = if self.conversion.custom_encoder.is_some() {
+            (Vec::new(), false)
+        } else {
+            let available = self.ffmpeg.verified().map(|ffmpeg| {
+                self.gpu.backends_for_format(ffmpeg, self.conversion.output_format)
+            }).unwrap_or_default();
+            let checking = self.ffmpeg.is_busy() || self.gpu.is_busy()
+                || self.ffmpeg.verified().is_some_and(|ffmpeg| {
+                    !self.gpu.is_settled_for_format(
+                        ffmpeg, self.conversion.output_format, &self.conversion.controls,
+                    )
+                });
+            (available, checking)
+        };
         let changed = self.backend_selection.show(ui, &available, checking);
         self.conversion.use_gpu = self.backend_selection.selected(&available).brand().is_some();
         if changed || !ui.input(|input| input.pointer.primary_down()) {

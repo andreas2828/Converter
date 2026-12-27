@@ -30,11 +30,11 @@ fn repair_row(
                 }
                 let decrease = ui.add_enabled(
                     *value > minimum,
-                    egui::Button::new("<").min_size(egui::vec2(arrow_edge, arrow_edge)),
+                    egui::Button::new("-").min_size(egui::vec2(arrow_edge, arrow_edge)),
                 ).on_hover_text(format!("Decrease {label}"));
                 let increase = ui.add_enabled(
                     *value < maximum,
-                    egui::Button::new(">").min_size(egui::vec2(arrow_edge, arrow_edge)),
+                    egui::Button::new("+").min_size(egui::vec2(arrow_edge, arrow_edge)),
                 ).on_hover_text(format!("Increase {label}"));
                 if decrease.clicked() {
                     *value = value.saturating_sub(step).max(minimum);
@@ -52,9 +52,9 @@ fn repair_row(
 pub(super) fn show(ui: &mut egui::Ui, repair: &mut RepairSettings)
     -> ([[egui::Rect; 4]; 3], egui::Rect)
 {
-    ui.add_space(8.0);
+    ui.add_space(4.0);
     let mut rows = [[egui::Rect::NOTHING; 4]; 3];
-    let panel = egui::Frame::group(ui.style()).inner_margin(8.0).show(ui, |ui| {
+    let panel = crate::ui_style::midnight::card_frame().show(ui, |ui| {
         ui.label("Repair");
         ui.columns(2, |columns| {
             rows[0] = repair_row(

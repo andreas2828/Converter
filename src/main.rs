@@ -37,6 +37,8 @@ fn native_options() -> eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(INITIAL_WINDOW_SIZE)
             .with_min_inner_size(MINIMUM_WINDOW_SIZE)
+            .with_decorations(false)
+            .with_resizable(true)
             .with_icon(icon),
         ..Default::default()
     }
@@ -58,6 +60,8 @@ mod tests {
         assert_eq!(options.viewport.min_inner_size, Some(egui::vec2(
             MINIMUM_WINDOW_SIZE[0], MINIMUM_WINDOW_SIZE[1],
         )));
+        assert_eq!(options.viewport.decorations, Some(false));
+        assert_eq!(options.viewport.resizable, Some(true));
     }
 
     #[test]

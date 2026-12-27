@@ -11,6 +11,7 @@ pub mod conversion_profiles;
 pub mod jobs;
 pub mod ffmpeg;
 pub mod ffmpeg_compat;
+pub mod ffmpeg_encoders;
 mod ffmpeg_download;
 pub mod folders;
 pub mod watch_folder;
@@ -23,6 +24,7 @@ pub mod output;
 pub mod portable;
 
 pub mod settings;
+pub mod settings_store;
 pub mod ui_style;
 
 pub const INITIAL_WINDOW_SIZE: [f32; 2] = [600.0, 640.0];

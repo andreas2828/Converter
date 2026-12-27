@@ -20,33 +20,32 @@ fn frame(
 
 fn collect(
     shape: &egui::epaint::Shape, circles: &mut Vec<(egui::Pos2, f32)>,
-    shafts: &mut Vec<[egui::Pos2; 2]>,
+    markers: &mut Vec<[egui::Pos2; 3]>,
 ) {
     match shape {
         egui::epaint::Shape::Vec(shapes) => {
-            for shape in shapes { collect(shape, circles, shafts); }
+            for shape in shapes { collect(shape, circles, markers); }
         }
         egui::epaint::Shape::Circle(circle) if (circle.radius - 4.5).abs() < 0.001 => {
             circles.push((circle.center, circle.radius));
         }
-        egui::epaint::Shape::LineSegment { points, stroke }
-            if (points[1].x - points[0].x - 20.0).abs() < 0.01
-                && (points[1].y - points[0].y).abs() < 0.01
-                && (stroke.width - 1.5).abs() < 0.01 =>
+        egui::epaint::Shape::Path(path)
+            if path.points.len() == 3
+                && path.fill == crate::ui_style::midnight::ACCENT_AMBER =>
         {
-            shafts.push(*points);
+            markers.push([path.points[0], path.points[1], path.points[2]]);
         }
         _ => {}
     }
 }
 
-fn shapes(output: &egui::FullOutput) -> (Vec<(egui::Pos2, f32)>, Vec<[egui::Pos2; 2]>) {
+fn shapes(output: &egui::FullOutput) -> (Vec<(egui::Pos2, f32)>, Vec<[egui::Pos2; 3]>) {
     let mut circles = Vec::new();
-    let mut shafts = Vec::new();
+    let mut markers = Vec::new();
     for clipped in &output.shapes {
-        collect(&clipped.shape, &mut circles, &mut shafts);
+        collect(&clipped.shape, &mut circles, &mut markers);
     }
-    (circles, shafts)
+    (circles, markers)
 }
 
 fn pointer(position: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
@@ -84,9 +83,9 @@ fn all_codec_backend_default_arrows_match_explicit_quality_speed_and_derived_siz
                 let expected_y = rail_y(rectangles[index], values[index], maxima[index]);
                 let x = rectangles[index].center().x;
                 assert!(shafts.iter().any(|points| {
-                    (points[0].x - (x - 28.0)).abs() < 0.1
-                        && (points[1].x - (x - 8.0)).abs() < 0.1
-                        && (points[0].y - expected_y).abs() < 0.1
+                    (points[0].x - (x - 15.0)).abs() < 0.1
+                        && (points[2].x - (x - 8.5)).abs() < 0.1
+                        && (points[2].y - expected_y).abs() < 0.1
                 }), "Wrong default marker for {format:?} {backend:?} column {index}");
                 assert!(circles.iter().any(|(center, radius)| {
                     (center.x - x).abs() < 0.1 && (center.y - expected_y).abs() < 0.1
@@ -169,8 +168,9 @@ fn default_marker_shafts_are_visible_inside_their_parent_clip_rectangles() {
         let mut shafts = Vec::new();
         collect(&clipped.shape, &mut circles, &mut shafts);
         for points in shafts {
-            assert!(clipped.clip_rect.contains(points[0]));
-            assert!(clipped.clip_rect.contains(points[1]));
+            for point in points {
+                assert!(clipped.clip_rect.contains(point));
+            }
             found += 1;
         }
     }

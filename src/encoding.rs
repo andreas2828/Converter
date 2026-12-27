@@ -10,12 +10,23 @@ pub fn conversion_arguments(
     backend: Option<GpuBrand>,
 ) -> Result<Vec<OsString>, String> {
     let mut arguments = cpu_arguments(plan, temporary)?;
+    if plan.settings.custom_encoder.is_some() {
+        return Ok(arguments);
+    }
     let Some(brand) = backend.filter(|_| plan.settings.use_gpu) else {
         return Ok(arguments);
     };
-    let options = crate::conversion_profiles::ConversionProfileKey::from_controls(
+    let mut options = crate::conversion_profiles::ConversionProfileKey::from_controls(
         &plan.settings.controls,
     ).options_for(plan.settings.output_format, brand)?;
+    if plan.settings.output_format == crate::settings::OutputFormat::H264
+        && !plan.settings.color.uses_default_8bit_420()
+    {
+        // Let the hardware encoder choose its matching 10-bit / 4:4:4 H.264 profile.
+        if let Some(pos) = options.windows(2).position(|pair| pair == ["-profile:v", "high"]) {
+            options.drain(pos..pos + 2);
+        }
+    }
     let codec = arguments.windows(2).position(|pair| {
         pair[0] == OsStr::new("-c:v") && pair[1] == OsStr::new(
             crate::conversion_profiles::cpu_encoder(plan.settings.output_format),
@@ -30,10 +41,16 @@ pub fn conversion_arguments(
     ]
         .into_iter().map(OsString::from).collect();
     video.extend(options);
-    video.extend(["-pix_fmt", "nv12"].into_iter().map(OsString::from));
+    let pix_fmt = plan.settings.color.gpu_pix_fmt(brand);
+    video.extend(["-pix_fmt", pix_fmt].into_iter().map(OsString::from));
     if brand == GpuBrand::Nvidia {
         arguments[filter + 1] = OsString::from(
-            crate::repair::filter_chain(&plan.settings.repair, plan.settings.resolution, true)?,
+            crate::repair::filter_chain_with_color(
+                &plan.settings.repair,
+                plan.settings.resolution,
+                true,
+                plan.settings.color,
+            )?,
         );
     }
     arguments.splice(codec..filter, video);

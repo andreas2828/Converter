@@ -81,16 +81,27 @@ fn deshake_resize_filter(
 ) -> String {
     let original_width = format!("iw+{removed}");
     let original_height = format!("ih+{removed}");
-    let bounds = match resolution {
-        OutputResolution::NoChange => None,
-        OutputResolution::P720 => Some((1280, 720)),
-        OutputResolution::P1080 => Some((1920, 1080)),
-    };
-    let factor = match bounds {
-        None => "1".to_owned(),
-        Some((long_edge, short_edge)) => format!(
-            "min(1,min({long_edge}/max({original_width},{original_height}),{short_edge}/min({original_width},{original_height})))"
+    let factor = match resolution {
+        OutputResolution::NoChange => "1".to_owned(),
+        OutputResolution::P720 => format!(
+            "min(1,min(1280/max({original_width},{original_height}),720/min({original_width},{original_height})))"
         ),
+        OutputResolution::P1080 => format!(
+            "min(1,min(1920/max({original_width},{original_height}),1080/min({original_width},{original_height})))"
+        ),
+        OutputResolution::Custom { width, height } => {
+            let width = width.clamp(
+                crate::settings::CUSTOM_RESOLUTION_MIN,
+                crate::settings::CUSTOM_RESOLUTION_MAX,
+            );
+            let height = height.clamp(
+                crate::settings::CUSTOM_RESOLUTION_MIN,
+                crate::settings::CUSTOM_RESOLUTION_MAX,
+            );
+            format!(
+                "min(1,min({width}/({original_width}),{height}/({original_height})))"
+            )
+        }
     };
     let width = format!("max(2,trunc(({original_width})*({factor})/2)*2)");
     let height = format!("max(2,trunc(({original_height})*({factor})/2)*2)");
@@ -109,10 +120,21 @@ fn deshake_resize_filter(
 pub fn filter_chain(
     repair: &RepairSettings, resolution: OutputResolution, cuda: bool,
 ) -> Result<String, String> {
+    filter_chain_with_color(repair, resolution, cuda, crate::settings::ColorSettings::default())
+}
+
+pub fn filter_chain_with_color(
+    repair: &RepairSettings,
+    resolution: OutputResolution,
+    cuda: bool,
+    color: crate::settings::ColorSettings,
+) -> Result<String, String> {
     repair.validate()?;
+    // Preserve full 10-bit / 4:2:2 / 4:4:4 fidelity by avoiding 8-bit nv12 CUDA upload.
+    let use_cuda = cuda && color.uses_default_8bit_420();
     let mut filters = Vec::new();
     if !repair.enabled_names().is_empty() {
-        filters.push("format=yuv420p".to_owned());
+        filters.push(format!("format={}", color.cpu_pix_fmt()));
     }
     if repair.deflicker {
         filters.push(format!("deflicker=size={}:mode=am", repair.deflicker_frames));
@@ -138,10 +160,10 @@ pub fn filter_chain(
             "crop=w=iw-{removed}:h=ih-{removed}:x={margin}:y={margin}:keep_aspect=1:exact=1"
         ));
         filters.push(ASPECT_SYNC_FILTER.to_owned());
-        filters.push(deshake_resize_filter(resolution, cuda, removed));
+        filters.push(deshake_resize_filter(resolution, use_cuda, removed));
         filters.push(ASPECT_SYNC_FILTER.to_owned());
     } else {
-        filters.push(if cuda {
+        filters.push(if use_cuda {
             crate::conversion::cuda_resolution_filter(resolution)
         } else {
             crate::conversion::resolution_filter(resolution)

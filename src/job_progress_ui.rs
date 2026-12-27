@@ -14,22 +14,22 @@ pub(super) fn show(ui: &mut egui::Ui, job: &JobView, work: Option<&WorkProgressV
             job.activity(), job.fraction(), job.progress.speed, "Encoder speed",
         ),
     };
-    let bar = if let Some(fraction) = fraction {
+    let response = if let Some(fraction) = fraction {
         let text = if work.is_some() {
             format!("{label} - {:.0}% overall", fraction * 100.0)
         } else {
             format!("{label} - {:.0}%", fraction * 100.0)
         };
-        egui::ProgressBar::new(fraction).text(text)
+        crate::ui_style::midnight::draw_progress_bar(ui, fraction, &text, false)
     } else {
         let text = if work.is_some() {
             label
         } else {
             format!("{label} - duration not yet available")
         };
-        egui::ProgressBar::new(0.0).animate(true).text(text)
+        crate::ui_style::midnight::draw_progress_bar(ui, 0.0, &text, true)
     };
-    ui.add(bar).on_hover_text(EXPLANATION);
+    response.on_hover_text(EXPLANATION);
     if let Some(speed) = speed {
         ui.small(format!("{speed_label}: {speed:.2}x"));
     }

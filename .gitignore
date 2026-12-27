@@ -10,6 +10,7 @@ data/
 # Environment and local settings
 *.env
 settings.json
+converter-settings.json
 
 # MiniGit metadata and artifacts
 .minigit/

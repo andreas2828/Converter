@@ -154,21 +154,33 @@ pub fn cuda_resolution_filter(resolution: OutputResolution) -> String {
 }
 
 fn resolution_filter_for_backend(resolution: OutputResolution, cuda: bool) -> String {
-    let bounds = match resolution {
-        OutputResolution::NoChange => return EVEN_CANVAS_FILTER.to_owned(),
-        OutputResolution::P720 => (1280, 720),
-        OutputResolution::P1080 => (1920, 1080),
-    };
-
-    let (long_edge, short_edge) = bounds;
     let (scaler, interpolation) = if cuda {
         ("scale_cuda", "interp_algo=lanczos")
     } else {
         ("scale", "flags=lanczos")
     };
-    let picture = format!(
-        "{scaler}=w='min(iw,if(gte(iw,ih),{long_edge},{short_edge}))':h='min(ih,if(gte(iw,ih),{short_edge},{long_edge}))':force_original_aspect_ratio=decrease:{interpolation}"
-    );
+    let picture = match resolution {
+        OutputResolution::NoChange => return EVEN_CANVAS_FILTER.to_owned(),
+        OutputResolution::P720 => format!(
+            "{scaler}=w='min(iw,if(gte(iw,ih),1280,720))':h='min(ih,if(gte(iw,ih),720,1280))':force_original_aspect_ratio=decrease:{interpolation}"
+        ),
+        OutputResolution::P1080 => format!(
+            "{scaler}=w='min(iw,if(gte(iw,ih),1920,1080))':h='min(ih,if(gte(iw,ih),1080,1920))':force_original_aspect_ratio=decrease:{interpolation}"
+        ),
+        OutputResolution::Custom { width, height } => {
+            let width = width.clamp(
+                crate::settings::CUSTOM_RESOLUTION_MIN,
+                crate::settings::CUSTOM_RESOLUTION_MAX,
+            );
+            let height = height.clamp(
+                crate::settings::CUSTOM_RESOLUTION_MIN,
+                crate::settings::CUSTOM_RESOLUTION_MAX,
+            );
+            format!(
+                "{scaler}=w='min(iw,{width})':h='min(ih,{height})':force_original_aspect_ratio=decrease:{interpolation}"
+            )
+        }
+    };
     if cuda {
         // Decode remains independent of CUDA decoder support. Only resizing moves
         // to CUDA; download before the unchanged software even-canvas padding.
@@ -219,14 +231,40 @@ pub fn cpu_arguments(
     arguments.extend(
         ["-map", "0:V:0", "-sn", "-dn"].into_iter().map(OsString::from),
     );
-    arguments.extend(crate::conversion_profiles::cpu_video_options(
-        plan.settings.output_format, &plan.settings.controls,
-    ));
-    arguments.extend(["-pix_fmt", "yuv420p", "-vf"].into_iter().map(OsString::from));
-    arguments.push(OsString::from(crate::repair::filter_chain(
-        &plan.settings.repair, plan.settings.resolution, false,
+    let pix_fmt = if let Some(custom_encoder) = plan.settings.custom_encoder.as_deref() {
+        arguments.extend(crate::conversion_profiles::custom_encoder_video_options(
+            custom_encoder,
+            &plan.settings.controls,
+        )?);
+        if custom_encoder.eq_ignore_ascii_case("libx264rgb") {
+            "rgb24"
+        } else {
+            plan.settings.color.cpu_pix_fmt()
+        }
+    } else {
+        arguments.extend(crate::conversion_profiles::cpu_video_options_with_color(
+            plan.settings.output_format,
+            &plan.settings.controls,
+            plan.settings.color,
+        ));
+        plan.settings.color.cpu_pix_fmt()
+    };
+    arguments.extend(["-pix_fmt", pix_fmt, "-vf"].into_iter().map(OsString::from));
+    arguments.push(OsString::from(crate::repair::filter_chain_with_color(
+        &plan.settings.repair,
+        plan.settings.resolution,
+        false,
+        plan.settings.color,
     )?));
-    if plan.settings.output_format == OutputFormat::Hevc {
+    arguments.extend(
+        plan.settings
+            .color
+            .hdr_arguments()
+            .iter()
+            .copied()
+            .map(OsString::from),
+    );
+    if plan.settings.custom_encoder.is_none() && plan.settings.output_format == OutputFormat::Hevc {
         arguments.extend(["-tag:v", "hvc1"].into_iter().map(OsString::from));
     }
 

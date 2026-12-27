@@ -66,6 +66,14 @@ pub fn gpu_encoder(format: OutputFormat, brand: GpuBrand) -> &'static str {
 }
 
 pub fn cpu_video_options(format: OutputFormat, controls: &LinkedControls) -> Vec<OsString> {
+    cpu_video_options_with_color(format, controls, crate::settings::ColorSettings::default())
+}
+
+pub fn cpu_video_options_with_color(
+    format: OutputFormat,
+    controls: &LinkedControls,
+    color: crate::settings::ColorSettings,
+) -> Vec<OsString> {
     let controls = controls.effective_for_format(format);
     let quality = controls.quality_crf().to_string();
     let presets = speed_presets_for(format, None);
@@ -83,9 +91,37 @@ pub fn cpu_video_options(format: OutputFormat, controls: &LinkedControls) -> Vec
         );
     }
     if format == OutputFormat::H264 {
-        arguments.extend(["-profile:v", "high"].into_iter().map(OsString::from));
+        arguments.extend(["-profile:v", color.h264_profile()].into_iter().map(OsString::from));
     }
     arguments
+}
+
+pub fn custom_encoder_video_options(
+    encoder: &str,
+    controls: &LinkedControls,
+) -> Result<Vec<OsString>, String> {
+    if !crate::settings::is_valid_encoder_name(encoder) {
+        return Err(format!("Unsupported FFmpeg encoder name: {encoder}"));
+    }
+    let quality = controls.quality_crf().to_string();
+    let mut arguments: Vec<OsString> = ["-c:v", encoder].into_iter().map(OsString::from).collect();
+    let lower = encoder.to_ascii_lowercase();
+    if lower == "libsvtav1" {
+        let presets = ["2", "4", "6", "8", "10"];
+        let preset = presets[controls.speed_index(presets.len() as u8) as usize];
+        arguments.extend(["-preset", preset, "-crf", quality.as_str()].into_iter().map(OsString::from));
+    } else if lower == "libvpx-vp9" {
+        arguments.extend(["-crf", quality.as_str(), "-b:v", "0", "-row-mt", "1"].into_iter().map(OsString::from));
+    } else if lower == "libvvenc" {
+        arguments.extend(["-qp", quality.as_str()].into_iter().map(OsString::from));
+    } else if lower == "libx264rgb" {
+        let presets = speed_presets(None);
+        let preset = presets[controls.speed_index(presets.len() as u8) as usize];
+        arguments.extend(["-preset", preset, "-crf", quality.as_str()].into_iter().map(OsString::from));
+    } else if lower.contains("av2") {
+        arguments.extend(["-crf", quality.as_str(), "-b:v", "0"].into_iter().map(OsString::from));
+    }
+    Ok(arguments)
 }
 
 fn codec_gpu_options(format: OutputFormat, brand: GpuBrand) -> Option<&'static [&'static str]> {

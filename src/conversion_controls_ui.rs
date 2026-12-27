@@ -129,7 +129,7 @@ fn slider_column(
     top: &str,
     bottom: &str,
 ) -> SliderSlot {
-    egui::Frame::group(ui.style()).inner_margin(8.0).show(ui, |ui| {
+    crate::ui_style::midnight::slider_card_frame().show(ui, |ui| {
         ui.set_width(content_width);
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
@@ -203,17 +203,15 @@ fn panel_for_format(
     let preset_labels: Vec<_> = presets.iter().map(|preset| format!("({preset})")).collect();
     let mut value_labels = vec![largest_quality.as_str()];
     value_labels.extend(preset_labels.iter().map(String::as_str));
-    // Shorter visible titles must not shrink the established slider frames.
-    let width_reference = ["Relative file size"];
     let widest_text = titles.iter().chain(tops.iter()).chain(bottoms.iter())
-        .chain(value_labels.iter()).chain(width_reference.iter())
+        .chain(value_labels.iter())
         .map(|text| ui.painter().layout(
             (*text).to_owned(), font.clone(), ui.visuals().text_color(), f32::INFINITY,
         ).size().x.ceil() + 4.0)
         .fold(24.0_f32, f32::max);
     // All three frames use the widest label, with identical padding and row
     // heights. When space is tight, wrap at one common width without shrinking text.
-    let content_width = widest_text.min((column_width - 18.0).max(24.0));
+    let content_width = widest_text.min((column_width - 14.0).max(24.0));
     let heights = [
         measured_row_height(ui, &titles, content_width),
         measured_row_height(ui, &tops, content_width),
@@ -317,56 +315,100 @@ fn panel_for_format(
             let slot = &mut slots[index];
             let rect = rectangles[index];
             let x = rect.center().x;
-            // Neutral thin rail, symmetric ticks, and a solid light handle.
-            // No filled progress segment or blue reachability decoration.
             let enabled = slot.response.enabled();
-            let rail_color = egui::Color32::from_gray(if enabled { 112 } else { 65 });
-            let tick_color = egui::Color32::from_gray(if enabled { 102 } else { 60 });
-            slot.painter.line_segment([
-                egui::pos2(x, rail_y(rect, 0, maxima[index])),
-                egui::pos2(x, rail_y(rect, maxima[index], maxima[index])),
-            ], egui::Stroke::new(1.5, rail_color));
+            let top_y = rail_y(rect, maxima[index], maxima[index]);
+            let bottom_y = rail_y(rect, 0, maxima[index]);
+            let handle_y = rail_y(rect, values[index], maxima[index]);
+
+            let rail_bg = if enabled {
+                crate::ui_style::midnight::RAIL_BG
+            } else {
+                egui::Color32::from_gray(55)
+            };
+            let tick_color = if enabled {
+                crate::ui_style::midnight::RAIL_TICK
+            } else {
+                egui::Color32::from_gray(50)
+            };
+            let active_fill = if enabled {
+                crate::ui_style::midnight::ACCENT_CYAN
+            } else {
+                egui::Color32::from_gray(95)
+            };
+
+            // Full track background (rounded 3px bar).
+            slot.painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(x - 1.5, top_y),
+                    egui::pos2(x + 1.5, bottom_y),
+                ),
+                egui::CornerRadius::same(2),
+                rail_bg,
+            );
+            // Active cyan fill from bottom up to the current handle.
+            if bottom_y > handle_y {
+                slot.painter.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(x - 1.5, handle_y),
+                        egui::pos2(x + 1.5, bottom_y),
+                    ),
+                    egui::CornerRadius::same(2),
+                    active_fill,
+                );
+            }
+
             let marks = if maxima[index] <= 20 { maxima[index] } else { 8 };
             for step in 0..=marks {
                 let y = rail_y(rect, step, marks);
                 for direction in [-1.0_f32, 1.0] {
                     slot.painter.line_segment([
                         egui::pos2(x + direction * 7.0, y),
-                        egui::pos2(x + direction * 12.0, y),
+                        egui::pos2(x + direction * 11.5, y),
                     ], egui::Stroke::new(1.0, tick_color));
                 }
             }
+
+            // Amber triangle marker on the left of the rail indicating the scenario default.
             let default_y = rail_y(rect, default_values[index], maxima[index]);
-            slot.painter.arrow(
-                egui::pos2(x - 28.0, default_y),
-                egui::vec2(20.0, 0.0),
-                egui::Stroke::new(1.5, ui.visuals().text_color()),
-            );
-            let center = egui::pos2(x, rail_y(rect, values[index], maxima[index]));
+            let marker_color = if enabled {
+                crate::ui_style::midnight::ACCENT_AMBER
+            } else {
+                egui::Color32::from_gray(120)
+            };
+            slot.painter.add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(x - 15.0, default_y - 4.0),
+                    egui::pos2(x - 15.0, default_y + 4.0),
+                    egui::pos2(x - 8.5, default_y),
+                ],
+                marker_color,
+                egui::Stroke::NONE,
+            ));
+
+            let center = egui::pos2(x, handle_y);
             slot.painter.circle_filled(
                 center + egui::vec2(0.0, 0.75),
-                HANDLE_RADIUS + 2.0,
-                egui::Color32::from_black_alpha(12),
-            );
-            slot.painter.circle_filled(
-                center + egui::vec2(0.0, 0.5),
-                HANDLE_RADIUS + 1.0,
-                egui::Color32::from_black_alpha(24),
+                HANDLE_RADIUS + 2.5,
+                egui::Color32::from_black_alpha(28),
             );
             if slot.response.hovered() || slot.response.has_focus() {
                 slot.painter.circle_stroke(
-                    center, HANDLE_RADIUS + 2.5,
-                    egui::Stroke::new(1.0, egui::Color32::from_gray(140)),
+                    center, HANDLE_RADIUS + 3.0,
+                    egui::Stroke::new(1.5, active_fill),
                 );
             }
             slot.painter.circle(
                 center,
                 HANDLE_RADIUS,
-                egui::Color32::from_gray(if enabled { 242 } else { 145 }),
-                egui::Stroke::new(1.0, egui::Color32::from_gray(190)),
+                if enabled { egui::Color32::from_rgb(244, 248, 252) } else { egui::Color32::from_gray(145) },
+                egui::Stroke::new(1.5, active_fill),
             );
             if let Some(text) = native.get(index) {
-                let color = ui.visuals().text_color();
+                let color = if enabled {
+                    crate::ui_style::midnight::TEXT_MUTED
+                } else {
+                    ui.visuals().text_color()
+                };
                 let galley = slot.painter.layout(
                     text.clone(), font.clone(), color, slot.value_rect.width(),
                 );
