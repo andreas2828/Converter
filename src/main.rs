@@ -26,7 +26,23 @@ fn main() -> eframe::Result {
     eframe::run_native(
         concat!("Converter v", env!("CARGO_PKG_VERSION")),
         options,
-        Box::new(|_creation_context| Ok(Box::new(ConverterApp::new()))),
+        Box::new(|creation_context| {
+            #[cfg(windows)]
+            let hwnd = {
+                use eframe::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+                creation_context
+                    .window_handle()
+                    .ok()
+                    .and_then(|wh| match wh.as_raw() {
+                        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+                        _ => None,
+                    })
+                    .unwrap_or(0)
+            };
+            #[cfg(not(windows))]
+            let hwnd: isize = 0;
+            Ok(Box::new(ConverterApp::new_with_hwnd(hwnd)))
+        }),
     )
 }
 
@@ -37,7 +53,6 @@ fn native_options() -> eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(INITIAL_WINDOW_SIZE)
             .with_min_inner_size(MINIMUM_WINDOW_SIZE)
-            .with_decorations(false)
             .with_resizable(true)
             .with_icon(icon),
         ..Default::default()
@@ -60,7 +75,6 @@ mod tests {
         assert_eq!(options.viewport.min_inner_size, Some(egui::vec2(
             MINIMUM_WINDOW_SIZE[0], MINIMUM_WINDOW_SIZE[1],
         )));
-        assert_eq!(options.viewport.decorations, Some(false));
         assert_eq!(options.viewport.resizable, Some(true));
     }
 

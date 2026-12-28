@@ -3,8 +3,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::settings::{
-    BitDepth, ChromaSubsampling, ColorSettings, HdrMode, OutputFormat, OutputPreset, PresetCodec,
-    VisibleFormats,
+    BitDepth, ChromaSubsampling, ColorSettings, CoreResolution, HdrMode, OutputFormat,
+    OutputPreset, OutputResolution, PresetCodec, ResolutionPreset, VisibleFormats,
+    VisibleResolutions,
 };
 
 pub const SETTINGS_FILENAME: &str = "converter-settings.json";
@@ -16,6 +17,9 @@ pub struct PersistedSettings {
     pub visible_formats: VisibleFormats,
     pub output_format: OutputFormat,
     pub active_preset: Option<String>,
+    pub visible_resolutions: VisibleResolutions,
+    pub resolution: OutputResolution,
+    pub active_resolution_preset: Option<String>,
 }
 
 impl Default for PersistedSettings {
@@ -24,6 +28,9 @@ impl Default for PersistedSettings {
             visible_formats: VisibleFormats::default(),
             output_format: OutputFormat::H264,
             active_preset: None,
+            visible_resolutions: VisibleResolutions::default(),
+            resolution: OutputResolution::NoChange,
+            active_resolution_preset: None,
         }
     }
 }
@@ -115,7 +122,7 @@ pub fn serialize_json_settings(settings: &PersistedSettings) -> String {
 
     let presets = settings.visible_formats.presets();
     if presets.is_empty() {
-        out.push_str("  \"presets\": []\n");
+        out.push_str("  \"presets\": [],\n");
     } else {
         out.push_str("  \"presets\": [\n");
         for (idx, preset) in presets.iter().enumerate() {
@@ -134,8 +141,53 @@ pub fn serialize_json_settings(settings: &PersistedSettings) -> String {
             out.push_str(",\n");
             out.push_str("      \"chroma\": ");
             push_json_string(&mut out, chroma_to_key(preset.color.chroma));
-            out.push_str("\n    }");
+            out.push_str(",\n");
+            out.push_str(&format!("      \"enabled\": {}\n", preset.enabled));
+            out.push_str("    }");
             if idx + 1 < presets.len() {
+                out.push(',');
+            }
+            out.push('\n');
+        }
+        out.push_str("  ],\n");
+    }
+
+    out.push_str("  \"visible_core_resolutions\": [");
+    let visible_res = settings.visible_resolutions.visible();
+    for (idx, core) in visible_res.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        push_json_string(&mut out, core_resolution_to_key(*core));
+    }
+    out.push_str("],\n");
+
+    out.push_str("  \"selected_resolution\": ");
+    push_json_string(&mut out, &output_resolution_to_key(settings.resolution));
+    out.push_str(",\n");
+
+    out.push_str("  \"active_resolution_preset\": ");
+    match &settings.active_resolution_preset {
+        Some(name) => push_json_string(&mut out, name),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\n");
+
+    let res_presets = settings.visible_resolutions.presets();
+    if res_presets.is_empty() {
+        out.push_str("  \"resolution_presets\": []\n");
+    } else {
+        out.push_str("  \"resolution_presets\": [\n");
+        for (idx, preset) in res_presets.iter().enumerate() {
+            out.push_str("    {\n");
+            out.push_str("      \"name\": ");
+            push_json_string(&mut out, &preset.name);
+            out.push_str(",\n");
+            out.push_str(&format!("      \"width\": {},\n", preset.width));
+            out.push_str(&format!("      \"height\": {},\n", preset.height));
+            out.push_str(&format!("      \"enabled\": {}\n", preset.enabled));
+            out.push_str("    }");
+            if idx + 1 < res_presets.len() {
                 out.push(',');
             }
             out.push('\n');
@@ -160,52 +212,7 @@ pub fn parse_json_settings(input: &str) -> Result<PersistedSettings, String> {
 
     let mut visible_formats = VisibleFormats::default();
 
-    // Add presets first so core formats can legitimately all be disabled if presets exist.
-    if let Some(presets_val) = obj_get(obj, "presets") {
-        let items = presets_val
-            .as_array()
-            .ok_or_else(|| "\"presets\" must be an array".to_owned())?;
-        for item in items {
-            let Some(preset_obj) = item.as_object() else {
-                continue;
-            };
-            let Some(codec_str) = obj_get(preset_obj, "codec").and_then(JsonValue::as_str) else {
-                continue;
-            };
-            let Some(codec) = codec_from_key(codec_str) else {
-                continue;
-            };
-            let hdr = obj_get(preset_obj, "hdr")
-                .and_then(JsonValue::as_str)
-                .and_then(hdr_from_key)
-                .unwrap_or(HdrMode::Sdr);
-            let mut bit_depth = obj_get(preset_obj, "bit_depth")
-                .and_then(JsonValue::as_str)
-                .and_then(bit_depth_from_key)
-                .unwrap_or(BitDepth::Bit8);
-            if hdr.requires_10bit() {
-                bit_depth = BitDepth::Bit10;
-            }
-            let chroma = obj_get(preset_obj, "chroma")
-                .and_then(JsonValue::as_str)
-                .and_then(chroma_from_key)
-                .unwrap_or(ChromaSubsampling::Yuv420);
-            let color = ColorSettings {
-                chroma,
-                bit_depth,
-                hdr,
-            };
-            let mut preset = OutputPreset::from_parts(codec, color);
-            if let Some(name) = obj_get(preset_obj, "name").and_then(JsonValue::as_str) {
-                let clean = name.trim();
-                if !clean.is_empty() && clean.len() <= 96 {
-                    preset.name = clean.to_owned();
-                }
-            }
-            let _ = visible_formats.add_preset(preset);
-        }
-    }
-
+    // Apply desired core visibility first so presets can use all 9 slots if core formats are disabled.
     if let Some(core_val) = obj_get(obj, "visible_core") {
         let items = core_val
             .as_array()
@@ -216,7 +223,6 @@ pub fn parse_json_settings(input: &str) -> Result<PersistedSettings, String> {
                 desired[fmt.index()] = true;
             }
         }
-        // Enable desired formats first, then disable unwanted ones (keeps >= 1 format invariant).
         for fmt in OutputFormat::ALL {
             if desired[fmt.index()] {
                 let _ = visible_formats.set_enabled(fmt, true);
@@ -225,6 +231,31 @@ pub fn parse_json_settings(input: &str) -> Result<PersistedSettings, String> {
         for fmt in OutputFormat::ALL {
             if !desired[fmt.index()] {
                 let _ = visible_formats.set_enabled(fmt, false);
+            }
+        }
+        if let Some(presets_val) = obj_get(obj, "presets") {
+            let preset_items = presets_val
+                .as_array()
+                .ok_or_else(|| "\"presets\" must be an array".to_owned())?;
+            for item in preset_items {
+                if let Some(preset) = parse_format_preset(item) {
+                    let _ = visible_formats.add_preset(preset);
+                }
+            }
+        }
+        // Finish disabling any remaining unchecked core formats now that presets are loaded.
+        for fmt in OutputFormat::ALL {
+            if !desired[fmt.index()] {
+                let _ = visible_formats.set_enabled(fmt, false);
+            }
+        }
+    } else if let Some(presets_val) = obj_get(obj, "presets") {
+        let items = presets_val
+            .as_array()
+            .ok_or_else(|| "\"presets\" must be an array".to_owned())?;
+        for item in items {
+            if let Some(preset) = parse_format_preset(item) {
+                let _ = visible_formats.add_preset(preset);
             }
         }
     }
@@ -240,7 +271,7 @@ pub fn parse_json_settings(input: &str) -> Result<PersistedSettings, String> {
             visible_formats
                 .presets()
                 .iter()
-                .find(|p| p.name.eq_ignore_ascii_case(name))
+                .find(|p| p.enabled && p.name.eq_ignore_ascii_case(name))
                 .map(|p| p.name.clone())
         });
 
@@ -250,11 +281,185 @@ pub fn parse_json_settings(input: &str) -> Result<PersistedSettings, String> {
         }
     }
 
+    let mut visible_resolutions = VisibleResolutions::default();
+    if let Some(core_res_val) = obj_get(obj, "visible_core_resolutions") {
+        let items = core_res_val
+            .as_array()
+            .ok_or_else(|| "\"visible_core_resolutions\" must be an array".to_owned())?;
+        let mut desired = [false; 5];
+        for item in items {
+            if let Some(core) = item.as_str().and_then(core_resolution_from_key) {
+                desired[core.index()] = true;
+            }
+        }
+        for core in CoreResolution::ALL {
+            if desired[core.index()] {
+                let _ = visible_resolutions.set_enabled(core, true);
+            }
+        }
+        // Only disable unwanted core resolutions after adding presets if all 3 are disabled,
+        // so first disable ones we can disable, then add presets, then finish disabling if needed.
+        for core in CoreResolution::ALL {
+            if !desired[core.index()] {
+                let _ = visible_resolutions.set_enabled(core, false);
+            }
+        }
+        if let Some(res_presets_val) = obj_get(obj, "resolution_presets") {
+            let res_items = res_presets_val
+                .as_array()
+                .ok_or_else(|| "\"resolution_presets\" must be an array".to_owned())?;
+            for item in res_items {
+                if let Some(preset) = parse_resolution_preset(item) {
+                    let _ = visible_resolutions.add_preset(preset);
+                }
+            }
+        }
+        for core in CoreResolution::ALL {
+            if !desired[core.index()] {
+                let _ = visible_resolutions.set_enabled(core, false);
+            }
+        }
+    } else if let Some(res_presets_val) = obj_get(obj, "resolution_presets") {
+        let res_items = res_presets_val
+            .as_array()
+            .ok_or_else(|| "\"resolution_presets\" must be an array".to_owned())?;
+        for item in res_items {
+            if let Some(preset) = parse_resolution_preset(item) {
+                let _ = visible_resolutions.add_preset(preset);
+            }
+        }
+    }
+
+    let mut resolution = obj_get(obj, "selected_resolution")
+        .and_then(JsonValue::as_str)
+        .and_then(output_resolution_from_key)
+        .unwrap_or(OutputResolution::NoChange);
+
+    let active_resolution_preset = obj_get(obj, "active_resolution_preset")
+        .and_then(JsonValue::as_str)
+        .and_then(|name| {
+            visible_resolutions
+                .presets()
+                .iter()
+                .find(|p| p.enabled && p.name.eq_ignore_ascii_case(name))
+                .cloned()
+        });
+    let active_resolution_preset_name = if let Some(preset) = active_resolution_preset {
+        resolution = preset.to_output_resolution();
+        Some(preset.name)
+    } else {
+        if let Some(core) = CoreResolution::from_output_resolution(resolution) {
+            if !visible_resolutions.is_enabled(core) {
+                if let Some(first_core) = visible_resolutions.visible().into_iter().next() {
+                    resolution = first_core.to_output_resolution();
+                } else if let Some(first_preset) = visible_resolutions.presets().first() {
+                    resolution = first_preset.to_output_resolution();
+                }
+            }
+        }
+        None
+    };
+
     Ok(PersistedSettings {
         visible_formats,
         output_format,
         active_preset,
+        visible_resolutions,
+        resolution,
+        active_resolution_preset: active_resolution_preset_name,
     })
+}
+
+fn parse_format_preset(item: &JsonValue) -> Option<OutputPreset> {
+    let preset_obj = item.as_object()?;
+    let codec_str = obj_get(preset_obj, "codec").and_then(JsonValue::as_str)?;
+    let codec = codec_from_key(codec_str)?;
+    let hdr = obj_get(preset_obj, "hdr")
+        .and_then(JsonValue::as_str)
+        .and_then(hdr_from_key)
+        .unwrap_or(HdrMode::Sdr);
+    let mut bit_depth = obj_get(preset_obj, "bit_depth")
+        .and_then(JsonValue::as_str)
+        .and_then(bit_depth_from_key)
+        .unwrap_or(BitDepth::Bit8);
+    if hdr.requires_10bit() {
+        bit_depth = BitDepth::Bit10;
+    }
+    let chroma = obj_get(preset_obj, "chroma")
+        .and_then(JsonValue::as_str)
+        .and_then(chroma_from_key)
+        .unwrap_or(ChromaSubsampling::Yuv420);
+    let color = ColorSettings {
+        chroma,
+        bit_depth,
+        hdr,
+    };
+    let mut preset = OutputPreset::from_parts(codec, color);
+    if let Some(name) = obj_get(preset_obj, "name").and_then(JsonValue::as_str) {
+        let clean = name.trim();
+        if !clean.is_empty() && clean.len() <= 96 {
+            preset.name = clean.to_owned();
+        }
+    }
+    if let Some(enabled) = obj_get(preset_obj, "enabled").and_then(JsonValue::as_bool) {
+        preset.enabled = enabled;
+    }
+    Some(preset)
+}
+
+fn parse_resolution_preset(item: &JsonValue) -> Option<ResolutionPreset> {
+    let obj = item.as_object()?;
+    let width = obj_get(obj, "width").and_then(JsonValue::as_u32)?;
+    let height = obj_get(obj, "height").and_then(JsonValue::as_u32)?;
+    let name = obj_get(obj, "name").and_then(JsonValue::as_str);
+    let mut preset = ResolutionPreset::from_dimensions(name, width, height);
+    if let Some(enabled) = obj_get(obj, "enabled").and_then(JsonValue::as_bool) {
+        preset.enabled = enabled;
+    }
+    Some(preset)
+}
+
+fn core_resolution_to_key(core: CoreResolution) -> &'static str {
+    match core {
+        CoreResolution::SameAsOriginal => "original",
+        CoreResolution::P720 => "720p",
+        CoreResolution::P1080 => "1080p",
+        CoreResolution::P1440 => "1440p",
+        CoreResolution::P2160 => "4k",
+    }
+}
+
+fn core_resolution_from_key(key: &str) -> Option<CoreResolution> {
+    match key.to_ascii_lowercase().as_str() {
+        "original" | "same_as_original" | "no_change" => Some(CoreResolution::SameAsOriginal),
+        "720p" => Some(CoreResolution::P720),
+        "1080p" => Some(CoreResolution::P1080),
+        "1440p" => Some(CoreResolution::P1440),
+        "4k" | "2160p" => Some(CoreResolution::P2160),
+        _ => None,
+    }
+}
+
+fn output_resolution_to_key(res: OutputResolution) -> String {
+    match res {
+        OutputResolution::NoChange => "original".to_owned(),
+        OutputResolution::P720 => "720p".to_owned(),
+        OutputResolution::P1080 => "1080p".to_owned(),
+        OutputResolution::P1440 => "1440p".to_owned(),
+        OutputResolution::P2160 => "4k".to_owned(),
+        OutputResolution::Custom { width, height } => format!("custom:{width}x{height}"),
+    }
+}
+
+fn output_resolution_from_key(key: &str) -> Option<OutputResolution> {
+    if let Some(core) = core_resolution_from_key(key) {
+        return Some(core.to_output_resolution());
+    }
+    let rest = key.strip_prefix("custom:")?;
+    let (w, h) = rest.split_once('x').or_else(|| rest.split_once('X'))?;
+    let width = w.trim().parse::<u32>().ok()?;
+    let height = h.trim().parse::<u32>().ok()?;
+    Some(OutputResolution::custom(width, height))
 }
 
 fn format_to_key(format: OutputFormat) -> &'static str {
@@ -361,17 +566,31 @@ fn push_json_string(out: &mut String, text: &str) {
 
 enum JsonValue {
     Null,
-    Bool,
-    Number,
+    Bool(bool),
+    Number(String),
     String(String),
     Array(Vec<JsonValue>),
     Object(Vec<(String, JsonValue)>),
 }
 
 impl JsonValue {
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+
     fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn as_u32(&self) -> Option<u32> {
+        match self {
+            Self::Number(raw) => raw.parse::<u32>().ok(),
             _ => None,
         }
     }
@@ -438,8 +657,8 @@ impl<'a> JsonParser<'a> {
             b'{' => self.parse_object(),
             b'[' => self.parse_array(),
             b'"' => self.parse_string().map(JsonValue::String),
-            b't' => self.expect_literal(b"true", JsonValue::Bool),
-            b'f' => self.expect_literal(b"false", JsonValue::Bool),
+            b't' => self.expect_literal(b"true", JsonValue::Bool(true)),
+            b'f' => self.expect_literal(b"false", JsonValue::Bool(false)),
             b'n' => self.expect_literal(b"null", JsonValue::Null),
             b'-' | b'0'..=b'9' => self.parse_number(),
             _ => Err(format!("Unexpected token at byte {}", self.pos)),
@@ -490,7 +709,9 @@ impl<'a> JsonParser<'a> {
                 return Err(format!("Invalid number exponent at byte {start}"));
             }
         }
-        Ok(JsonValue::Number)
+        let raw = std::str::from_utf8(&self.bytes[start..self.pos])
+            .map_err(|_| format!("Invalid number at byte {start}"))?;
+        Ok(JsonValue::Number(raw.to_owned()))
     }
 
     fn parse_string(&mut self) -> Result<String, String> {
@@ -632,10 +853,21 @@ mod tests {
         )));
         assert!(visible.set_enabled(OutputFormat::H264, false));
 
+        let mut visible_resolutions = VisibleResolutions::default();
+        assert!(visible_resolutions.add_preset(ResolutionPreset::from_dimensions(
+            Some("1440p"),
+            2560,
+            1440,
+        )));
+        assert!(visible_resolutions.set_enabled(CoreResolution::P720, false));
+
         let original = PersistedSettings {
             visible_formats: visible,
             output_format: OutputFormat::Hevc,
             active_preset: Some("AV2-SDR-8BIT-4:2:0".to_owned()),
+            visible_resolutions,
+            resolution: OutputResolution::custom(2560, 1440),
+            active_resolution_preset: Some("1440p".to_owned()),
         };
 
         let json = serialize_json_settings(&original);
@@ -643,6 +875,8 @@ mod tests {
         assert!(json.contains("\"custom:libaom-av2\""));
         assert!(json.contains("\"HEVC-HDR10-10BIT-4:4:4\""));
         assert!(json.contains("\"core:hevc\""));
+        assert!(json.contains("\"1440p\""));
+        assert!(json.contains("\"width\": 2560"));
 
         let parsed = parse_json_settings(&json).expect("serialized JSON must parse cleanly");
         assert_eq!(parsed, original);

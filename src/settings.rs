@@ -7,6 +7,8 @@ pub const CUSTOM_RESOLUTION_MIN: u32 = 64;
 pub const CUSTOM_RESOLUTION_MAX: u32 = 7680;
 pub const DEFAULT_CUSTOM_WIDTH: u32 = 1280;
 pub const DEFAULT_CUSTOM_HEIGHT: u32 = 720;
+pub const MAX_VISIBLE_FORMATS: usize = 9;
+pub const MAX_VISIBLE_RESOLUTIONS: usize = 9;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum OutputResolution {
@@ -14,6 +16,8 @@ pub enum OutputResolution {
     NoChange,
     P720,
     P1080,
+    P1440,
+    P2160,
     Custom {
         width: u32,
         height: u32,
@@ -21,10 +25,12 @@ pub enum OutputResolution {
 }
 
 impl OutputResolution {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::NoChange,
         Self::P720,
         Self::P1080,
+        Self::P1440,
+        Self::P2160,
         Self::Custom {
             width: DEFAULT_CUSTOM_WIDTH,
             height: DEFAULT_CUSTOM_HEIGHT,
@@ -44,11 +50,276 @@ impl OutputResolution {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::NoChange => "No change",
+            Self::NoChange => "Same as original",
             Self::P720 => "720p",
             Self::P1080 => "1080p",
+            Self::P1440 => "1440p",
+            Self::P2160 => "4K",
             Self::Custom { .. } => "Custom",
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum VideoRotation {
+    #[default]
+    Auto,
+    Cw90,
+    Rotate180,
+    Ccw90,
+}
+
+impl VideoRotation {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::Cw90, Self::Rotate180, Self::Ccw90];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "0°",
+            Self::Cw90 => "90°",
+            Self::Rotate180 => "180°",
+            Self::Ccw90 => "270°",
+        }
+    }
+
+    pub fn rotate_cw(self) -> Self {
+        match self {
+            Self::Auto => Self::Cw90,
+            Self::Cw90 => Self::Rotate180,
+            Self::Rotate180 => Self::Ccw90,
+            Self::Ccw90 => Self::Auto,
+        }
+    }
+
+    pub fn rotate_ccw(self) -> Self {
+        match self {
+            Self::Auto => Self::Ccw90,
+            Self::Ccw90 => Self::Rotate180,
+            Self::Rotate180 => Self::Cw90,
+            Self::Cw90 => Self::Auto,
+        }
+    }
+
+    pub fn vf_filter(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Cw90 => Some("transpose=1"),
+            Self::Rotate180 => Some("hflip,vflip"),
+            Self::Ccw90 => Some("transpose=2"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CoreResolution {
+    SameAsOriginal,
+    P720,
+    P1080,
+    P1440,
+    P2160,
+}
+
+impl CoreResolution {
+    pub const ALL: [Self; 5] = [
+        Self::SameAsOriginal,
+        Self::P720,
+        Self::P1080,
+        Self::P1440,
+        Self::P2160,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SameAsOriginal => "Same as original",
+            Self::P720 => "720p",
+            Self::P1080 => "1080p",
+            Self::P1440 => "1440p",
+            Self::P2160 => "4K",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::SameAsOriginal => "Keep the source video dimensions unchanged",
+            Self::P720 => "Fit within 1280 × 720 (downscale only, never crops)",
+            Self::P1080 => "Fit within 1920 × 1080 (downscale only, never crops)",
+            Self::P1440 => "Fit within 2560 × 1440 (downscale only, never crops)",
+            Self::P2160 => "Fit within 3840 × 2160 (downscale only, never crops)",
+        }
+    }
+
+    pub fn to_output_resolution(self) -> OutputResolution {
+        match self {
+            Self::SameAsOriginal => OutputResolution::NoChange,
+            Self::P720 => OutputResolution::P720,
+            Self::P1080 => OutputResolution::P1080,
+            Self::P1440 => OutputResolution::P1440,
+            Self::P2160 => OutputResolution::P2160,
+        }
+    }
+
+    pub fn from_output_resolution(resolution: OutputResolution) -> Option<Self> {
+        match resolution {
+            OutputResolution::NoChange => Some(Self::SameAsOriginal),
+            OutputResolution::P720 => Some(Self::P720),
+            OutputResolution::P1080 => Some(Self::P1080),
+            OutputResolution::P1440 => Some(Self::P1440),
+            OutputResolution::P2160 => Some(Self::P2160),
+            OutputResolution::Custom { .. } => None,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::SameAsOriginal => 0,
+            Self::P720 => 1,
+            Self::P1080 => 2,
+            Self::P1440 => 3,
+            Self::P2160 => 4,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolutionPreset {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub enabled: bool,
+}
+
+impl ResolutionPreset {
+    pub fn from_dimensions(label: Option<&str>, width: u32, height: u32) -> Self {
+        let width = width.clamp(CUSTOM_RESOLUTION_MIN, CUSTOM_RESOLUTION_MAX);
+        let height = height.clamp(CUSTOM_RESOLUTION_MIN, CUSTOM_RESOLUTION_MAX);
+        let clean_label = label.map(str::trim).filter(|s| !s.is_empty());
+        let name = match clean_label {
+            Some(custom) => custom.chars().take(48).collect(),
+            None => format!("{width}x{height}"),
+        };
+        Self {
+            name,
+            width,
+            height,
+            enabled: true,
+        }
+    }
+
+    pub fn to_output_resolution(&self) -> OutputResolution {
+        OutputResolution::custom(self.width, self.height)
+    }
+
+    pub fn summary(&self) -> String {
+        format!("{} × {} · fit inside, never crops", self.width, self.height)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VisibleResolutions {
+    enabled: [bool; 5],
+    presets: Vec<ResolutionPreset>,
+}
+
+impl Default for VisibleResolutions {
+    fn default() -> Self {
+        Self {
+            enabled: [true, true, true, true, true],
+            presets: Vec::new(),
+        }
+    }
+}
+
+impl VisibleResolutions {
+    pub fn is_enabled(&self, core: CoreResolution) -> bool {
+        self.enabled[core.index()]
+    }
+
+    pub fn presets(&self) -> &[ResolutionPreset] {
+        &self.presets
+    }
+
+    pub fn visible_presets(&self) -> Vec<ResolutionPreset> {
+        self.presets.iter().filter(|p| p.enabled).cloned().collect()
+    }
+
+    pub fn enabled_count(&self) -> usize {
+        self.enabled.into_iter().filter(|on| *on).count()
+            + self.presets.iter().filter(|p| p.enabled).count()
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.enabled_count() >= MAX_VISIBLE_RESOLUTIONS
+    }
+
+    pub fn has_preset(&self, preset: &ResolutionPreset) -> bool {
+        self.presets.iter().any(|existing| {
+            existing.name.eq_ignore_ascii_case(&preset.name)
+                || (existing.width == preset.width && existing.height == preset.height)
+        })
+    }
+
+    /// Toggles visibility of a built-in resolution. Keeps between 1 and MAX_VISIBLE_RESOLUTIONS entries.
+    pub fn set_enabled(&mut self, core: CoreResolution, visible: bool) -> bool {
+        let currently = self.enabled[core.index()];
+        if visible == currently {
+            return true;
+        }
+        if !visible && self.enabled_count() <= 1 {
+            return false;
+        }
+        if visible && self.enabled_count() >= MAX_VISIBLE_RESOLUTIONS {
+            return false;
+        }
+        self.enabled[core.index()] = visible;
+        true
+    }
+
+    /// Toggles whether a custom resolution preset appears in the front-page selector.
+    pub fn set_preset_enabled(&mut self, index: usize, visible: bool) -> bool {
+        let Some(current) = self.presets.get(index).map(|p| p.enabled) else {
+            return false;
+        };
+        if visible == current {
+            return true;
+        }
+        if !visible && self.enabled_count() <= 1 {
+            return false;
+        }
+        if visible && self.enabled_count() >= MAX_VISIBLE_RESOLUTIONS {
+            return false;
+        }
+        self.presets[index].enabled = visible;
+        true
+    }
+
+    /// Adds a custom resolution preset (checked/visible by default when space remains).
+    pub fn add_preset(&mut self, preset: ResolutionPreset) -> bool {
+        if preset.name.trim().is_empty() || self.has_preset(&preset) {
+            return false;
+        }
+        if preset.enabled && self.is_full() {
+            return false;
+        }
+        self.presets.push(preset);
+        true
+    }
+
+    /// Removes a custom resolution preset unless it is the last visible resolution overall.
+    pub fn remove_preset(&mut self, index: usize) -> bool {
+        let Some(was_enabled) = self.presets.get(index).map(|p| p.enabled) else {
+            return false;
+        };
+        if was_enabled && self.enabled_count() <= 1 {
+            return false;
+        }
+        self.presets.remove(index);
+        true
+    }
+
+    pub fn visible(&self) -> Vec<CoreResolution> {
+        CoreResolution::ALL
+            .into_iter()
+            .filter(|core| self.is_enabled(*core))
+            .collect()
     }
 }
 
@@ -217,6 +488,7 @@ impl ColorSettings {
         match (self.chroma, self.effective_bit_depth(), brand) {
             (ChromaSubsampling::Yuv420, BitDepth::Bit8, _) => "nv12",
             (ChromaSubsampling::Yuv420, BitDepth::Bit10, _) => "p010le",
+            (ChromaSubsampling::Yuv422, BitDepth::Bit10, crate::gpu::GpuBrand::Nvidia) => "p210le",
             (ChromaSubsampling::Yuv444, BitDepth::Bit8, crate::gpu::GpuBrand::Nvidia) => "yuv444p",
             (ChromaSubsampling::Yuv444, BitDepth::Bit10, crate::gpu::GpuBrand::Nvidia) => "yuv444p16le",
             _ => self.cpu_pix_fmt(),
@@ -324,12 +596,18 @@ pub struct OutputPreset {
     pub name: String,
     pub codec: PresetCodec,
     pub color: ColorSettings,
+    pub enabled: bool,
 }
 
 impl OutputPreset {
     pub fn from_parts(codec: PresetCodec, color: ColorSettings) -> Self {
         let name = Self::default_name(&codec, color);
-        Self { name, codec, color }
+        Self {
+            name,
+            codec,
+            color,
+            enabled: true,
+        }
     }
 
     pub fn default_name(codec: &PresetCodec, color: ColorSettings) -> String {
@@ -392,26 +670,63 @@ impl VisibleFormats {
         &self.presets
     }
 
+    pub fn visible_presets(&self) -> Vec<OutputPreset> {
+        self.presets.iter().filter(|p| p.enabled).cloned().collect()
+    }
+
     pub fn has_preset_name(&self, name: &str) -> bool {
         self.presets.iter().any(|preset| preset.name.eq_ignore_ascii_case(name))
     }
 
     pub fn enabled_count(&self) -> usize {
-        self.enabled.into_iter().filter(|on| *on).count() + self.presets.len()
+        self.enabled.into_iter().filter(|on| *on).count()
+            + self.presets.iter().filter(|p| p.enabled).count()
     }
 
-    /// Toggles visibility of a core `format`. At least one format overall remains visible.
+    pub fn is_full(&self) -> bool {
+        self.enabled_count() >= MAX_VISIBLE_FORMATS
+    }
+
+    /// Toggles visibility of a core `format`. Keeps between 1 and MAX_VISIBLE_FORMATS entries.
     pub fn set_enabled(&mut self, format: OutputFormat, visible: bool) -> bool {
-        if !visible && self.enabled[format.index()] && self.enabled_count() <= 1 {
+        let currently = self.enabled[format.index()];
+        if visible == currently {
+            return true;
+        }
+        if !visible && self.enabled_count() <= 1 {
+            return false;
+        }
+        if visible && self.enabled_count() >= MAX_VISIBLE_FORMATS {
             return false;
         }
         self.enabled[format.index()] = visible;
         true
     }
 
-    /// Adds a custom output preset to the front-page selector. Returns false if invalid or duplicate.
+    /// Toggles whether a custom output preset appears in the front-page selector.
+    pub fn set_preset_enabled(&mut self, index: usize, visible: bool) -> bool {
+        let Some(current) = self.presets.get(index).map(|p| p.enabled) else {
+            return false;
+        };
+        if visible == current {
+            return true;
+        }
+        if !visible && self.enabled_count() <= 1 {
+            return false;
+        }
+        if visible && self.enabled_count() >= MAX_VISIBLE_FORMATS {
+            return false;
+        }
+        self.presets[index].enabled = visible;
+        true
+    }
+
+    /// Adds a custom output preset (checked/visible by default when space remains).
     pub fn add_preset(&mut self, preset: OutputPreset) -> bool {
         if preset.name.trim().is_empty() {
+            return false;
+        }
+        if preset.enabled && self.is_full() {
             return false;
         }
         if let PresetCodec::Custom(ref name) = preset.codec {
@@ -428,7 +743,10 @@ impl VisibleFormats {
 
     /// Removes a custom preset by index unless it is the last visible format overall.
     pub fn remove_preset(&mut self, index: usize) -> bool {
-        if index >= self.presets.len() || self.enabled_count() <= 1 {
+        let Some(was_enabled) = self.presets.get(index).map(|p| p.enabled) else {
+            return false;
+        };
+        if was_enabled && self.enabled_count() <= 1 {
             return false;
         }
         self.presets.remove(index);
@@ -454,6 +772,7 @@ pub struct ConversionSettings {
     pub resolution: OutputResolution,
     pub custom_width: u32,
     pub custom_height: u32,
+    pub rotation: VideoRotation,
     pub output_format: OutputFormat,
     /// Optional explicit FFmpeg video encoder enabled from the live FFmpeg encoder list
     /// (e.g. `libaom-av2`, `libsvtav1`, `libvpx-vp9`, `libvvenc`). When `None`, `output_format`
@@ -472,6 +791,7 @@ impl Default for ConversionSettings {
             resolution: OutputResolution::NoChange,
             custom_width: DEFAULT_CUSTOM_WIDTH,
             custom_height: DEFAULT_CUSTOM_HEIGHT,
+            rotation: VideoRotation::Auto,
             output_format: OutputFormat::H264,
             custom_encoder: None,
             color: ColorSettings::default(),
@@ -509,7 +829,7 @@ mod tests {
     fn resolution_choices_include_presets_and_custom() {
         assert_eq!(
             OutputResolution::ALL.map(OutputResolution::label),
-            ["No change", "720p", "1080p", "Custom"]
+            ["Same as original", "720p", "1080p", "1440p", "4K", "Custom"]
         );
         assert_eq!(
             OutputResolution::custom(10, 99999),
@@ -518,6 +838,26 @@ mod tests {
                 height: CUSTOM_RESOLUTION_MAX,
             }
         );
+
+        let mut visible = VisibleResolutions::default();
+        assert_eq!(visible.visible().len(), 5);
+        assert_eq!(visible.enabled_count(), 5);
+        for idx in 0..4 {
+            let preset = ResolutionPreset::from_dimensions(
+                None,
+                1000 + idx * 200,
+                600 + idx * 100,
+            );
+            assert!(preset.enabled);
+            assert!(visible.add_preset(preset), "Preset {idx} should fit within 9 entries");
+        }
+        assert_eq!(visible.enabled_count(), MAX_VISIBLE_RESOLUTIONS);
+        assert!(visible.is_full());
+        assert!(!visible.add_preset(ResolutionPreset::from_dimensions(Some("Overflow"), 4096, 2160)));
+        // Unchecking a preset frees a front-page slot without deleting the preset.
+        assert!(visible.set_preset_enabled(0, false));
+        assert_eq!(visible.enabled_count(), MAX_VISIBLE_RESOLUTIONS - 1);
+        assert_eq!(visible.visible_presets().len(), 3);
     }
 
     #[test]
@@ -550,6 +890,20 @@ mod tests {
             },
         );
         assert_eq!(hdr_preset.name, "HEVC-HDR10-10BIT-4:4:4");
+
+        // Cap total visible output formats at 9 entries (built-in + custom).
+        let mut capped = VisibleFormats::default();
+        for idx in 0..6 {
+            let mut p = OutputPreset::from_parts(
+                PresetCodec::Custom(format!("enc{idx}")),
+                ColorSettings::default(),
+            );
+            p.name = format!("ENC{idx}-SDR-8BIT-4:2:0");
+            assert!(capped.add_preset(p));
+        }
+        assert_eq!(capped.enabled_count(), MAX_VISIBLE_FORMATS);
+        assert!(capped.is_full());
+        assert!(!capped.add_preset(hdr_preset));
     }
 
     #[test]

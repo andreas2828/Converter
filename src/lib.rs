@@ -27,8 +27,8 @@ pub mod settings;
 pub mod settings_store;
 pub mod ui_style;
 
-pub const INITIAL_WINDOW_SIZE: [f32; 2] = [600.0, 640.0];
-pub const MINIMUM_WINDOW_SIZE: [f32; 2] = [600.0, 640.0];
+pub const INITIAL_WINDOW_SIZE: [f32; 2] = [600.0, 720.0];
+pub const MINIMUM_WINDOW_SIZE: [f32; 2] = [600.0, 720.0];
 
 #[cfg(test)]
 mod tests {
@@ -36,8 +36,8 @@ mod tests {
 
     #[test]
     fn starts_compact_without_forcing_a_fixed_window_size() {
-        assert_eq!(INITIAL_WINDOW_SIZE, [600.0, 640.0]);
+        assert_eq!(INITIAL_WINDOW_SIZE, [600.0, 720.0]);
         assert!(MINIMUM_WINDOW_SIZE[0] <= INITIAL_WINDOW_SIZE[0]);
-        assert_eq!(MINIMUM_WINDOW_SIZE, [600.0, 640.0]);
+        assert_eq!(MINIMUM_WINDOW_SIZE, [600.0, 720.0]);
     }
 }

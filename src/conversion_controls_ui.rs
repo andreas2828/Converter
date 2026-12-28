@@ -27,13 +27,19 @@ fn measured_row_height(ui: &egui::Ui, labels: &[&str], width: f32) -> f32 {
     }).fold(17.0_f32, f32::max)
 }
 
-fn caption(ui: &mut egui::Ui, text: &str, height: f32) {
+fn caption(ui: &mut egui::Ui, text: &str, height: f32, strong: bool, muted: bool) {
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), height),
         egui::Layout::top_down(egui::Align::Center),
         |ui| {
             ui.set_min_height(height);
-            ui.add(egui::Label::new(text).wrap());
+            let mut rich = egui::RichText::new(text);
+            if strong {
+                rich = rich.strong().color(crate::ui_style::midnight::TEXT_PRIMARY);
+            } else if muted {
+                rich = rich.color(crate::ui_style::midnight::TEXT_MUTED);
+            }
+            ui.add(egui::Label::new(rich).wrap());
         },
     );
 }
@@ -133,13 +139,13 @@ fn slider_column(
         ui.set_width(content_width);
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-            caption(ui, title, heights[0]);
-            caption(ui, top, heights[1]);
+            caption(ui, title, heights[0], true, false);
+            caption(ui, top, heights[1], false, true);
             // Collect input now and paint handles only after resolving all input.
             let (_, response) = ui.allocate_exact_size(
                 egui::vec2(36.0, 160.0), egui::Sense::click_and_drag(),
             );
-            caption(ui, bottom, heights[2]);
+            caption(ui, bottom, heights[2], false, true);
             let (value_rect, _) = ui.allocate_exact_size(
                 egui::vec2(content_width, heights[3]), egui::Sense::hover(),
             );
@@ -216,7 +222,7 @@ fn panel_for_format(
         measured_row_height(ui, &titles, content_width),
         measured_row_height(ui, &tops, content_width),
         measured_row_height(ui, &bottoms, content_width),
-        measured_row_height(ui, &value_labels, content_width),
+        measured_row_height(ui, &value_labels, content_width) + 4.0,
     ];
 
 
@@ -331,26 +337,31 @@ fn panel_for_format(
                 egui::Color32::from_gray(50)
             };
             let active_fill = if enabled {
+                crate::ui_style::midnight::RAIL_FILL
+            } else {
+                egui::Color32::from_gray(95)
+            };
+            let focus_ring = if enabled {
                 crate::ui_style::midnight::ACCENT_CYAN
             } else {
                 egui::Color32::from_gray(95)
             };
 
-            // Full track background (rounded 3px bar).
+            // Full track background (rounded 3.5px studio rail).
             slot.painter.rect_filled(
                 egui::Rect::from_min_max(
-                    egui::pos2(x - 1.5, top_y),
-                    egui::pos2(x + 1.5, bottom_y),
+                    egui::pos2(x - 1.75, top_y),
+                    egui::pos2(x + 1.75, bottom_y),
                 ),
                 egui::CornerRadius::same(2),
                 rail_bg,
             );
-            // Active cyan fill from bottom up to the current handle.
+            // Active Nordic steel-blue fill from bottom up to the current handle.
             if bottom_y > handle_y {
                 slot.painter.rect_filled(
                     egui::Rect::from_min_max(
-                        egui::pos2(x - 1.5, handle_y),
-                        egui::pos2(x + 1.5, bottom_y),
+                        egui::pos2(x - 1.75, handle_y),
+                        egui::pos2(x + 1.75, bottom_y),
                     ),
                     egui::CornerRadius::same(2),
                     active_fill,
@@ -368,7 +379,7 @@ fn panel_for_format(
                 }
             }
 
-            // Amber triangle marker on the left of the rail indicating the scenario default.
+            // Warm gold triangle marker on the left of the rail indicating the scenario default.
             let default_y = rail_y(rect, default_values[index], maxima[index]);
             let marker_color = if enabled {
                 crate::ui_style::midnight::ACCENT_AMBER
@@ -387,35 +398,54 @@ fn panel_for_format(
 
             let center = egui::pos2(x, handle_y);
             slot.painter.circle_filled(
-                center + egui::vec2(0.0, 0.75),
+                center + egui::vec2(0.0, 0.8),
                 HANDLE_RADIUS + 2.5,
-                egui::Color32::from_black_alpha(28),
+                egui::Color32::from_black_alpha(38),
             );
             if slot.response.hovered() || slot.response.has_focus() {
                 slot.painter.circle_stroke(
                     center, HANDLE_RADIUS + 3.0,
-                    egui::Stroke::new(1.5, active_fill),
+                    egui::Stroke::new(1.5, focus_ring),
                 );
             }
             slot.painter.circle(
                 center,
                 HANDLE_RADIUS,
-                if enabled { egui::Color32::from_rgb(244, 248, 252) } else { egui::Color32::from_gray(145) },
-                egui::Stroke::new(1.5, active_fill),
+                if enabled { egui::Color32::from_rgb(242, 246, 252) } else { egui::Color32::from_gray(145) },
+                egui::Stroke::new(1.25, active_fill),
             );
-            if let Some(text) = native.get(index) {
-                let color = if enabled {
-                    crate::ui_style::midnight::TEXT_MUTED
-                } else {
-                    ui.visuals().text_color()
-                };
-                let galley = slot.painter.layout(
-                    text.clone(), font.clone(), color, slot.value_rect.width(),
-                );
-                let origin = slot.value_rect.center_top()
-                    - egui::vec2(galley.size().x / 2.0, 0.0);
-                slot.painter.galley(origin, galley, color);
-            }
+            let pill_text = if let Some(text) = native.get(index) {
+                text.clone()
+            } else {
+                match values[2] {
+                    42..=60 => "Smaller".to_owned(),
+                    18..=41 => "Balanced".to_owned(),
+                    _ => "Larger".to_owned(),
+                }
+            };
+            let color = if enabled {
+                crate::ui_style::midnight::TEXT_PRIMARY
+            } else {
+                ui.visuals().text_color()
+            };
+            let galley = slot.painter.layout(
+                pill_text, font.clone(), color, slot.value_rect.width(),
+            );
+            let pill_w = (galley.size().x + 12.0).clamp(46.0, slot.value_rect.width() + 8.0);
+            let pill_h = (galley.size().y + 4.0).min(slot.value_rect.height());
+            let pill_rect = egui::Rect::from_center_size(
+                slot.value_rect.center(),
+                egui::vec2(pill_w, pill_h),
+            );
+            slot.painter.rect(
+                pill_rect,
+                egui::CornerRadius::same(9),
+                crate::ui_style::midnight::PILL_BG,
+                egui::Stroke::new(1.0, crate::ui_style::midnight::PILL_BORDER),
+                egui::StrokeKind::Inside,
+            );
+            let origin = pill_rect.center() - galley.size() / 2.0;
+            slot.painter.galley(origin, galley, color);
             if *controls != before {
                 slot.response.mark_changed();
             }

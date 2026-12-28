@@ -1,6 +1,6 @@
 [package]
 name = "converter"
-version = "0.1.96"
+version = "0.1.105"
 edition = "2021"
 description = "Compact Windows video converter using external FFmpeg"
 

@@ -220,14 +220,29 @@ impl ConversionProfileKey {
     pub fn probe_arguments_for(
         self, format: OutputFormat, brand: GpuBrand,
     ) -> Result<Vec<OsString>, String> {
+        self.probe_arguments_for_color(format, brand, crate::settings::ColorSettings::default())
+    }
+
+    pub fn probe_arguments_for_color(
+        self,
+        format: OutputFormat,
+        brand: GpuBrand,
+        color: crate::settings::ColorSettings,
+    ) -> Result<Vec<OsString>, String> {
         let mut arguments: Vec<OsString> = [
             "-hide_banner", "-nostdin", "-nostats", "-loglevel", "error",
             "-progress", "pipe:1", "-f", "lavfi", "-i",
             "color=c=black:s=1920x1080:r=30:d=0.1", "-frames:v", "3",
             "-an", "-c:v", gpu_encoder(format, brand),
         ].into_iter().map(OsString::from).collect();
-        arguments.extend(self.options_for(format, brand)?);
-        if brand == GpuBrand::Nvidia {
+        let mut options = self.options_for(format, brand)?;
+        if format == OutputFormat::H264 && !color.uses_default_8bit_420() {
+            if let Some(pos) = options.windows(2).position(|pair| pair == ["-profile:v", "high"]) {
+                options.drain(pos..pos + 2);
+            }
+        }
+        arguments.extend(options);
+        if brand == GpuBrand::Nvidia && color.uses_default_8bit_420() {
             arguments.extend([
                 OsString::from("-vf"),
                 OsString::from(crate::conversion::cuda_resolution_filter(
@@ -235,7 +250,10 @@ impl ConversionProfileKey {
                 )),
             ]);
         }
-        arguments.extend(["-pix_fmt", "nv12", "-f", "null", "-"].into_iter().map(OsString::from));
+        let pix_fmt = color.gpu_pix_fmt(brand);
+        arguments.extend(["-pix_fmt", pix_fmt].into_iter().map(OsString::from));
+        arguments.extend(color.hdr_arguments().iter().copied().map(OsString::from));
+        arguments.extend(["-f", "null", "-"].into_iter().map(OsString::from));
         Ok(arguments)
     }
 }
@@ -251,8 +269,19 @@ pub fn probe_codec(
     executable: &VerifiedFfmpeg,
     format: OutputFormat,
 ) -> Result<GpuReport, String> {
-    probe_profile_for(
-        executable, format, ConversionProfileKey::from_controls(&LinkedControls::default()),
+    probe_codec_with_color(executable, format, crate::settings::ColorSettings::default())
+}
+
+pub fn probe_codec_with_color(
+    executable: &VerifiedFfmpeg,
+    format: OutputFormat,
+    color: crate::settings::ColorSettings,
+) -> Result<GpuReport, String> {
+    probe_profile_for_color(
+        executable,
+        format,
+        ConversionProfileKey::from_controls(&LinkedControls::default()),
+        color,
     )
 }
 
@@ -261,9 +290,23 @@ pub fn probe_profile_for(
     format: OutputFormat,
     profile: ConversionProfileKey,
 ) -> Result<GpuReport, String> {
-    let nvidia = profile.probe_arguments_for(format, GpuBrand::Nvidia)?;
-    let amd = profile.probe_arguments_for(format, GpuBrand::Amd)?;
-    let intel = profile.probe_arguments_for(format, GpuBrand::Intel)?;
+    probe_profile_for_color(
+        executable,
+        format,
+        profile,
+        crate::settings::ColorSettings::default(),
+    )
+}
+
+pub fn probe_profile_for_color(
+    executable: &VerifiedFfmpeg,
+    format: OutputFormat,
+    profile: ConversionProfileKey,
+    color: crate::settings::ColorSettings,
+) -> Result<GpuReport, String> {
+    let nvidia = profile.probe_arguments_for_color(format, GpuBrand::Nvidia, color)?;
+    let amd = profile.probe_arguments_for_color(format, GpuBrand::Amd, color)?;
+    let intel = profile.probe_arguments_for_color(format, GpuBrand::Intel, color)?;
     probe_with_arguments(
         executable,
         adapter_inventory(),
@@ -300,6 +343,45 @@ mod tests {
                 assert!(probe.windows(options.len()).any(|part| part == options.as_slice()));
             }
         }
+    }
+
+    #[test]
+    fn color_aware_gpu_probe_matches_bit_depth_chroma_and_hdr_settings() {
+        use crate::settings::{BitDepth, ChromaSubsampling, ColorSettings, HdrMode};
+        let key = ConversionProfileKey::from_controls(&LinkedControls::default());
+        let hevc_422 = ColorSettings {
+            chroma: ChromaSubsampling::Yuv422,
+            bit_depth: BitDepth::Bit10,
+            hdr: HdrMode::Preserve,
+        };
+        let nv = key
+            .probe_arguments_for_color(OutputFormat::Hevc, GpuBrand::Nvidia, hevc_422)
+            .unwrap();
+        assert!(nv.windows(2).any(|p| p == ["-pix_fmt", "p210le"]));
+        assert!(!nv.iter().any(|a| a.to_string_lossy().contains("scale_cuda")));
+
+        let hdr10 = ColorSettings {
+            chroma: ChromaSubsampling::Yuv420,
+            bit_depth: BitDepth::Bit10,
+            hdr: HdrMode::Hdr10,
+        };
+        let nv_hdr = key
+            .probe_arguments_for_color(OutputFormat::Hevc, GpuBrand::Nvidia, hdr10)
+            .unwrap();
+        assert!(nv_hdr.windows(2).any(|p| p == ["-pix_fmt", "p010le"]));
+        assert!(nv_hdr.windows(2).any(|p| p == ["-color_primaries", "bt2020"]));
+        assert!(nv_hdr.windows(2).any(|p| p == ["-color_trc", "smpte2084"]));
+
+        let h264_444 = ColorSettings {
+            chroma: ChromaSubsampling::Yuv444,
+            bit_depth: BitDepth::Bit8,
+            hdr: HdrMode::Sdr,
+        };
+        let nv_h264 = key
+            .probe_arguments_for_color(OutputFormat::H264, GpuBrand::Nvidia, h264_444)
+            .unwrap();
+        assert!(nv_h264.windows(2).any(|p| p == ["-pix_fmt", "yuv444p"]));
+        assert!(!nv_h264.windows(2).any(|p| p == ["-profile:v", "high"]));
     }
     use super::*;
     use std::ffi::OsStr;

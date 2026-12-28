@@ -140,6 +140,16 @@ fn deshake_final_targets_use_precrop_dimensions_and_even_rounding_without_paddin
                         assert!(chain.contains(&format!("1080/min(iw+{removed},ih+{removed})")));
                         assert!(chain.contains("min(1,min("));
                     }
+                    OutputResolution::P1440 => {
+                        assert!(chain.contains(&format!("2560/max(iw+{removed},ih+{removed})")));
+                        assert!(chain.contains(&format!("1440/min(iw+{removed},ih+{removed})")));
+                        assert!(chain.contains("min(1,min("));
+                    }
+                    OutputResolution::P2160 => {
+                        assert!(chain.contains(&format!("3840/max(iw+{removed},ih+{removed})")));
+                        assert!(chain.contains(&format!("2160/min(iw+{removed},ih+{removed})")));
+                        assert!(chain.contains("min(1,min("));
+                    }
                     OutputResolution::Custom { width, height } => {
                         assert!(chain.contains(&format!("{width}/(iw+{removed})")));
                         assert!(chain.contains(&format!("{height}/(ih+{removed})")));

@@ -3,25 +3,26 @@ use eframe::egui;
 pub mod midnight {
     use eframe::egui;
 
-    pub const CANVAS: egui::Color32 = egui::Color32::from_rgb(13, 17, 23);
-    pub const PANEL_BG: egui::Color32 = egui::Color32::from_rgb(15, 20, 28);
-    pub const CARD_BG: egui::Color32 = egui::Color32::from_rgb(18, 25, 36);
-    pub const WELL_BG: egui::Color32 = egui::Color32::from_rgb(11, 15, 21);
-    pub const CARD_BORDER: egui::Color32 = egui::Color32::from_rgb(36, 48, 64);
-    pub const CONTROL_BG: egui::Color32 = egui::Color32::from_rgb(22, 31, 44);
-    pub const CONTROL_HOVER: egui::Color32 = egui::Color32::from_rgb(31, 44, 62);
-    pub const CONTROL_ACTIVE: egui::Color32 = egui::Color32::from_rgb(26, 37, 53);
-    pub const CONTROL_BORDER: egui::Color32 = egui::Color32::from_rgb(48, 64, 86);
-    pub const TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(228, 235, 244);
-    pub const TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(142, 158, 178);
-    pub const ACCENT_CYAN: egui::Color32 = egui::Color32::from_rgb(56, 189, 248);
-    pub const ACCENT_CYAN_FILL: egui::Color32 = egui::Color32::from_rgb(36, 146, 214);
-    pub const ACCENT_CYAN_HOVER: egui::Color32 = egui::Color32::from_rgb(56, 172, 238);
-    pub const ACCENT_CYAN_DOWN: egui::Color32 = egui::Color32::from_rgb(28, 122, 184);
-    pub const ACCENT_AMBER: egui::Color32 = egui::Color32::from_rgb(245, 158, 11);
-    pub const ACCENT_AMBER_TEXT: egui::Color32 = egui::Color32::from_rgb(255, 168, 38);
-    pub const DROP_BG: egui::Color32 = egui::Color32::from_rgb(38, 29, 17);
-    pub const DROP_BORDER: egui::Color32 = egui::Color32::from_rgb(138, 92, 26);
+    pub const CANVAS: egui::Color32 = egui::Color32::from_rgb(15, 20, 27);
+    pub const PANEL_BG: egui::Color32 = egui::Color32::from_rgb(17, 23, 31);
+    pub const CARD_BG: egui::Color32 = egui::Color32::from_rgb(21, 28, 38);
+    pub const WELL_BG: egui::Color32 = egui::Color32::from_rgb(15, 20, 28);
+    pub const CARD_BORDER: egui::Color32 = egui::Color32::from_rgb(40, 52, 68);
+    pub const CONTROL_BG: egui::Color32 = egui::Color32::from_rgb(26, 35, 48);
+    pub const CONTROL_HOVER: egui::Color32 = egui::Color32::from_rgb(35, 47, 64);
+    pub const CONTROL_ACTIVE: egui::Color32 = egui::Color32::from_rgb(30, 42, 58);
+    pub const CONTROL_BORDER: egui::Color32 = egui::Color32::from_rgb(53, 68, 88);
+    pub const TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(232, 238, 246);
+    pub const TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(138, 154, 174);
+    pub const ACCENT_CYAN: egui::Color32 = egui::Color32::from_rgb(96, 165, 230);
+    pub const ACCENT_CYAN_FILL: egui::Color32 = egui::Color32::from_rgb(45, 96, 148);
+    pub const ACCENT_CYAN_HOVER: egui::Color32 = egui::Color32::from_rgb(58, 116, 174);
+    pub const ACCENT_CYAN_DOWN: egui::Color32 = egui::Color32::from_rgb(36, 78, 122);
+    pub const ACCENT_AMBER: egui::Color32 = egui::Color32::from_rgb(235, 162, 52);
+    pub const ACCENT_AMBER_TEXT: egui::Color32 = egui::Color32::from_rgb(242, 182, 82);
+    pub const DROP_BG: egui::Color32 = egui::Color32::from_rgb(21, 28, 38);
+    pub const DROP_TOP_BORDER: egui::Color32 = egui::Color32::from_rgb(92, 136, 178);
+    pub const DROP_BORDER: egui::Color32 = egui::Color32::from_rgb(210, 148, 56);
     pub const STATUS_GREEN: egui::Color32 = egui::Color32::from_rgb(52, 211, 153);
     pub const STATUS_GREEN_BG: egui::Color32 = egui::Color32::from_rgb(16, 37, 30);
     pub const STATUS_GREEN_BORDER: egui::Color32 = egui::Color32::from_rgb(35, 92, 69);
@@ -30,8 +31,11 @@ pub mod midnight {
     pub const STATUS_RED_BORDER: egui::Color32 = egui::Color32::from_rgb(120, 44, 48);
     pub const STATUS_AMBER_BG: egui::Color32 = egui::Color32::from_rgb(42, 31, 16);
     pub const STATUS_AMBER_BORDER: egui::Color32 = egui::Color32::from_rgb(122, 84, 24);
-    pub const RAIL_BG: egui::Color32 = egui::Color32::from_rgb(38, 51, 68);
-    pub const RAIL_TICK: egui::Color32 = egui::Color32::from_rgb(54, 71, 94);
+    pub const RAIL_BG: egui::Color32 = egui::Color32::from_rgb(42, 55, 72);
+    pub const RAIL_FILL: egui::Color32 = egui::Color32::from_rgb(104, 146, 190);
+    pub const RAIL_TICK: egui::Color32 = egui::Color32::from_rgb(58, 74, 96);
+    pub const PILL_BG: egui::Color32 = egui::Color32::from_rgb(27, 36, 49);
+    pub const PILL_BORDER: egui::Color32 = egui::Color32::from_rgb(48, 62, 82);
 
     pub fn apply_theme(ctx: &egui::Context) {
         let already_applied =
@@ -94,7 +98,7 @@ pub mod midnight {
         egui::Frame::new()
             .fill(CARD_BG)
             .stroke(egui::Stroke::new(1.0, CARD_BORDER))
-            .corner_radius(egui::CornerRadius::same(8))
+            .corner_radius(egui::CornerRadius::same(10))
             .inner_margin(egui::Margin::same(8))
     }
 
@@ -102,12 +106,217 @@ pub mod midnight {
         egui::Frame::new()
             .fill(CARD_BG)
             .stroke(egui::Stroke::new(1.0, CARD_BORDER))
-            .corner_radius(egui::CornerRadius::same(8))
+            .corner_radius(egui::CornerRadius::same(10))
             .inner_margin(egui::Margin::symmetric(6, 8))
     }
 
     pub fn title_bar_bg() -> egui::Color32 {
-        egui::Color32::from_rgb(10, 14, 20)
+        egui::Color32::from_rgb(12, 16, 22)
+    }
+
+    fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+        (f32::from(a) + (f32::from(b) - f32::from(a)) * t.clamp(0.0, 1.0)).round() as u8
+    }
+
+    fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+        egui::Color32::from_rgb(
+            lerp_u8(a.r(), b.r(), t),
+            lerp_u8(a.g(), b.g(), t),
+            lerp_u8(a.b(), b.b(), t),
+        )
+    }
+
+    /// Three-stop horizontal blue -> steel -> warm-orange gradient matching the mockup.
+    fn horizontal_accent_gradient(t: f32, bright_bar: bool) -> egui::Color32 {
+        let t = t.clamp(0.0, 1.0);
+        let (left, mid, right) = if bright_bar {
+            (
+                egui::Color32::from_rgb(42, 134, 214),
+                egui::Color32::from_rgb(98, 152, 184),
+                egui::Color32::from_rgb(228, 144, 44),
+            )
+        } else {
+            (
+                egui::Color32::from_rgb(64, 162, 224),
+                egui::Color32::from_rgb(134, 152, 156),
+                egui::Color32::from_rgb(220, 148, 54),
+            )
+        };
+        if t < 0.5 {
+            lerp_color(left, mid, t * 2.0)
+        } else {
+            lerp_color(mid, right, (t - 0.5) * 2.0)
+        }
+    }
+
+    /// Paints the Nordic Studio drop-banner frame transitioning horizontally from blue on the
+    /// left edge to warm orange-amber on the right edge.
+    pub fn draw_nordic_drop_banner_border(painter: &egui::Painter, rect: egui::Rect) {
+        let r = 8.0_f32.min(rect.height() * 0.45).min(rect.width() * 0.45);
+        let width = rect.width().max(1.0);
+        let color_at_x = |x: f32| {
+            let t = ((x - rect.left()) / width).clamp(0.0, 1.0);
+            horizontal_accent_gradient(t, false)
+        };
+
+        let mut pts = Vec::with_capacity(96);
+        let push_arc = |pts: &mut Vec<egui::Pos2>, center: egui::Pos2, a0: f32, a1: f32, steps: usize| {
+            for i in 0..=steps {
+                let a = a0 + (a1 - a0) * (i as f32 / steps as f32);
+                pts.push(center + egui::vec2(a.cos() * r, a.sin() * r));
+            }
+        };
+        // Top-left corner -> top edge -> top-right corner
+        push_arc(&mut pts, egui::pos2(rect.left() + r, rect.top() + r), std::f32::consts::PI, 1.5 * std::f32::consts::PI, 6);
+        let h_steps = 28;
+        for i in 1..h_steps {
+            let x = rect.left() + r + (rect.width() - 2.0 * r) * (i as f32 / h_steps as f32);
+            pts.push(egui::pos2(x, rect.top()));
+        }
+        push_arc(&mut pts, egui::pos2(rect.right() - r, rect.top() + r), 1.5 * std::f32::consts::PI, std::f32::consts::TAU, 6);
+        // Right edge -> bottom-right corner -> bottom edge -> bottom-left corner
+        push_arc(&mut pts, egui::pos2(rect.right() - r, rect.bottom() - r), 0.0, 0.5 * std::f32::consts::PI, 6);
+        for i in 1..h_steps {
+            let x = rect.right() - r - (rect.width() - 2.0 * r) * (i as f32 / h_steps as f32);
+            pts.push(egui::pos2(x, rect.bottom()));
+        }
+        push_arc(&mut pts, egui::pos2(rect.left() + r, rect.bottom() - r), 0.5 * std::f32::consts::PI, std::f32::consts::PI, 6);
+        if let Some(&first) = pts.first() {
+            pts.push(first);
+        }
+
+        for pair in pts.windows(2) {
+            let mid_x = (pair[0].x + pair[1].x) * 0.5;
+            painter.line_segment(
+                [pair[0], pair[1]],
+                egui::Stroke::new(1.15, color_at_x(mid_x)),
+            );
+        }
+    }
+
+    /// Paints a GPU-interpolated rounded rectangle filled with a horizontal blue -> orange gradient.
+    fn paint_gradient_rounded_rect(
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        radius: f32,
+        gradient_left: f32,
+        gradient_width: f32,
+    ) {
+        if rect.width() <= 0.5 || rect.height() <= 0.5 {
+            return;
+        }
+        let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+        let span = gradient_width.max(1.0);
+        let color_at = |x: f32| horizontal_accent_gradient((x - gradient_left) / span, true);
+
+        let mut ring = Vec::with_capacity(48);
+        let push_arc = |ring: &mut Vec<egui::Pos2>, center: egui::Pos2, a0: f32, a1: f32, steps: usize| {
+            for i in 0..=steps {
+                let a = a0 + (a1 - a0) * (i as f32 / steps as f32);
+                ring.push(center + egui::vec2(a.cos() * r, a.sin() * r));
+            }
+        };
+        push_arc(&mut ring, egui::pos2(rect.left() + r, rect.top() + r), std::f32::consts::PI, 1.5 * std::f32::consts::PI, 5);
+        for i in 1..8 {
+            let x = rect.left() + r + (rect.width() - 2.0 * r).max(0.0) * (i as f32 / 8.0);
+            ring.push(egui::pos2(x, rect.top()));
+        }
+        push_arc(&mut ring, egui::pos2(rect.right() - r, rect.top() + r), 1.5 * std::f32::consts::PI, std::f32::consts::TAU, 5);
+        push_arc(&mut ring, egui::pos2(rect.right() - r, rect.bottom() - r), 0.0, 0.5 * std::f32::consts::PI, 5);
+        for i in 1..8 {
+            let x = rect.right() - r - (rect.width() - 2.0 * r).max(0.0) * (i as f32 / 8.0);
+            ring.push(egui::pos2(x, rect.bottom()));
+        }
+        push_arc(&mut ring, egui::pos2(rect.left() + r, rect.bottom() - r), 0.5 * std::f32::consts::PI, std::f32::consts::PI, 5);
+
+        let mut mesh = egui::epaint::Mesh::default();
+        let center = rect.center();
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: center,
+            uv: egui::epaint::WHITE_UV,
+            color: color_at(center.x),
+        });
+        for pos in &ring {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: *pos,
+                uv: egui::epaint::WHITE_UV,
+                color: color_at(pos.x),
+            });
+        }
+        let n = ring.len() as u32;
+        for i in 0..n {
+            let next = if i + 1 < n { i + 1 } else { 0 };
+            mesh.indices.extend_from_slice(&[0, 1 + i, 1 + next]);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    }
+
+    /// Subtle corner-bracket viewfinder drop icon matching the Nordic Studio mockup.
+    pub fn draw_drop_target_icon(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
+        let half = 5.0;
+        let arm = 2.6;
+        let stroke = egui::Stroke::new(1.2, color);
+        let l = center.x - half;
+        let r = center.x + half;
+        let t = center.y - half;
+        let b = center.y + half;
+        // Four corner brackets
+        painter.line_segment([egui::pos2(l, t + arm), egui::pos2(l, t)], stroke);
+        painter.line_segment([egui::pos2(l, t), egui::pos2(l + arm, t)], stroke);
+        painter.line_segment([egui::pos2(r - arm, t), egui::pos2(r, t)], stroke);
+        painter.line_segment([egui::pos2(r, t), egui::pos2(r, t + arm)], stroke);
+        painter.line_segment([egui::pos2(l, b - arm), egui::pos2(l, b)], stroke);
+        painter.line_segment([egui::pos2(l, b), egui::pos2(l + arm, b)], stroke);
+        painter.line_segment([egui::pos2(r - arm, b), egui::pos2(r, b)], stroke);
+        painter.line_segment([egui::pos2(r, b), egui::pos2(r, b - arm)], stroke);
+        // Tiny downward drop arrow inside
+        painter.line_segment([egui::pos2(center.x, center.y - 2.0), egui::pos2(center.x, center.y + 1.8)], stroke);
+        painter.line_segment([egui::pos2(center.x - 1.8, center.y + 0.2), egui::pos2(center.x, center.y + 2.0)], stroke);
+        painter.line_segment([egui::pos2(center.x + 1.8, center.y + 0.2), egui::pos2(center.x, center.y + 2.0)], stroke);
+    }
+
+    /// Draws a crisp circular arrow icon for 90-degree counter-clockwise (`clockwise == false`)
+    /// or 90-degree clockwise (`clockwise == true`) rotation.
+    pub fn draw_rotate_icon(
+        painter: &egui::Painter,
+        center: egui::Pos2,
+        clockwise: bool,
+        color: egui::Color32,
+    ) {
+        let radius = 4.5;
+        let stroke = egui::Stroke::new(1.35, color);
+        let (start_angle, end_angle) = if clockwise {
+            (
+                std::f32::consts::FRAC_PI_2 + 0.55,
+                std::f32::consts::TAU - 0.45,
+            )
+        } else {
+            (
+                std::f32::consts::FRAC_PI_2 - 0.55,
+                -std::f32::consts::PI + 0.45,
+            )
+        };
+        let segments = 14;
+        let mut pts = Vec::with_capacity(segments + 1);
+        for i in 0..=segments {
+            let t = i as f32 / segments as f32;
+            let a = start_angle + (end_angle - start_angle) * t;
+            pts.push(center + egui::vec2(a.cos() * radius, a.sin() * radius));
+        }
+        painter.add(egui::Shape::line(pts, stroke));
+
+        let tip = center + egui::vec2(end_angle.cos() * radius, end_angle.sin() * radius);
+        let dir = if clockwise { 1.0_f32 } else { -1.0_f32 };
+        let tangent = egui::vec2(-end_angle.sin() * dir, end_angle.cos() * dir);
+        let radial = egui::vec2(end_angle.cos(), end_angle.sin());
+        let p1 = tip + tangent * 1.4;
+        let p2 = tip - tangent * 2.4 + radial * 2.3;
+        let p3 = tip - tangent * 2.4 - radial * 2.3;
+        painter.add(egui::Shape::convex_polygon(
+            vec![p1, p2, p3],
+            color,
+            egui::Stroke::NONE,
+        ));
     }
 
     pub fn draw_cog_icon(painter: &egui::Painter, center: egui::Pos2, color: egui::Color32) {
@@ -211,24 +420,116 @@ pub mod midnight {
         }
     }
 
-    /// Paints the subtle frameless window border and handles 8-way edge resizing.
-    pub fn handle_borderless_resize(ctx: &egui::Context) -> ResizeEdgeState {
+    /// Applies Windows 11 native DWM rounded corners (`DWMWCP_ROUND`) and a matching Nordic
+    /// border color directly to the given window `HWND` (matching Podcontrol's `skin.rs`).
+    /// Keeps client frame margins at `0` so DWM never paints ghost native caption buttons.
+    pub fn apply_windows_rounded_corners_hwnd(hwnd: isize) -> bool {
+        if hwnd == 0 {
+            return false;
+        }
+        #[cfg(windows)]
+        {
+            use std::ffi::c_void;
+
+            #[repr(C)]
+            struct Margins {
+                cx_left_width: i32,
+                cx_right_width: i32,
+                cy_top_height: i32,
+                cy_bottom_height: i32,
+            }
+
+            #[link(name = "dwmapi")]
+            extern "system" {
+                fn DwmSetWindowAttribute(
+                    hwnd: isize,
+                    dw_attribute: u32,
+                    pv_attribute: *const c_void,
+                    cb_attribute: u32,
+                ) -> i32;
+                fn DwmExtendFrameIntoClientArea(
+                    hwnd: isize,
+                    p_mar_inset: *const Margins,
+                ) -> i32;
+            }
+
+            const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+            const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+            const DWMWA_BORDER_COLOR: u32 = 34;
+            const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+            const DWMWCP_ROUND: i32 = 2;
+            const DWMSBT_AUTO: i32 = 0;
+
+            let dark_mode: i32 = 1;
+            let corner_pref: i32 = DWMWCP_ROUND;
+            let auto_backdrop: i32 = DWMSBT_AUTO;
+            // COLORREF is 0x00BBGGRR matching CONTROL_BORDER (#354458).
+            let border_colorref: u32 = u32::from(CONTROL_BORDER.r())
+                | (u32::from(CONTROL_BORDER.g()) << 8)
+                | (u32::from(CONTROL_BORDER.b()) << 16);
+            let zero_margins = Margins {
+                cx_left_width: 0,
+                cx_right_width: 0,
+                cy_top_height: 0,
+                cy_bottom_height: 0,
+            };
+
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    (&dark_mode as *const i32).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                );
+                let hr = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&corner_pref as *const i32).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                );
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_BORDER_COLOR,
+                    (&border_colorref as *const u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                );
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_SYSTEMBACKDROP_TYPE,
+                    (&auto_backdrop as *const i32).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                );
+                let _ = DwmExtendFrameIntoClientArea(hwnd, &zero_margins);
+                hr == 0
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// Paints the subtle frameless window border (when native DWM rounding isn't active)
+    /// and handles 8-way edge resizing.
+    pub fn handle_borderless_resize(ctx: &egui::Context, native_rounded: bool) -> ResizeEdgeState {
         let is_maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
         if is_maximized {
             return ResizeEdgeState::default();
         }
         let rect = ctx.screen_rect();
-        // Paint a subtle 1px Midnight frame border around the frameless window.
-        ctx.layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::new("midnight_window_border"),
-        ))
-        .rect_stroke(
-            rect,
-            0.0,
-            egui::Stroke::new(1.0, CARD_BORDER),
-            egui::StrokeKind::Inside,
-        );
+        if !native_rounded {
+            // Fallback border on platforms without Windows 11 native DWM rounded corners.
+            ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("midnight_window_border"),
+            ))
+            .rect_stroke(
+                rect,
+                8.0,
+                egui::Stroke::new(1.0, CARD_BORDER),
+                egui::StrokeKind::Inside,
+            );
+        }
 
         // Do not hijack drags owned by an in-app widget (such as sliders or DragValues).
         if ctx.dragged_id().is_some() {
@@ -367,19 +668,22 @@ pub mod midnight {
 
         let clamped = fraction.clamp(0.0, 1.0);
         if clamped > 0.001 {
-            let fill_width = (rect.width() * clamped).max(6.0).min(rect.width());
-            let fill_rect = egui::Rect::from_min_size(rect.min, egui::vec2(fill_width, rect.height()));
-            painter.rect_filled(fill_rect, rounding, ACCENT_CYAN_FILL);
+            let fill_width = (rect.width() * clamped).max(10.0).min(rect.width());
+            let fill_rect = egui::Rect::from_min_size(rect.min, egui::vec2(fill_width, rect.height()))
+                .shrink(0.5);
+            let span = fill_rect.width().max(rect.width() * 0.35);
+            paint_gradient_rounded_rect(painter, fill_rect, 6.0, fill_rect.left(), span);
         } else if animate {
             let time = ui.input(|input| input.time) as f32;
-            let bar_w = (rect.width() * 0.28).max(24.0);
+            let bar_w = (rect.width() * 0.32).max(28.0);
             let travel = (rect.width() - bar_w).max(1.0);
             let phase = (time * 0.65).sin() * 0.5 + 0.5;
             let fill_rect = egui::Rect::from_min_size(
                 egui::pos2(rect.left() + travel * phase, rect.top()),
                 egui::vec2(bar_w, rect.height()),
-            );
-            painter.rect_filled(fill_rect, rounding, ACCENT_CYAN_FILL);
+            )
+            .shrink(0.5);
+            paint_gradient_rounded_rect(painter, fill_rect, 6.0, fill_rect.left(), fill_rect.width());
             ui.ctx().request_repaint();
         }
 
@@ -388,16 +692,25 @@ pub mod midnight {
             .override_font_id
             .clone()
             .unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()));
-        let text_color = if clamped > 0.001 || animate {
+        let active = clamped > 0.001 || animate;
+        let text_color = if active {
             egui::Color32::WHITE
         } else {
             TEXT_MUTED
         };
-        let galley = painter.layout_no_wrap(text.to_owned(), font, text_color);
+        let galley = painter.layout_no_wrap(text.to_owned(), font.clone(), text_color);
         let text_pos = egui::pos2(
             rect.left() + 10.0,
             rect.center().y - galley.size().y / 2.0,
         );
+        if active {
+            let shadow = painter.layout_no_wrap(
+                text.to_owned(),
+                font,
+                egui::Color32::from_black_alpha(110),
+            );
+            painter.galley(text_pos + egui::vec2(0.0, 1.0), shadow, egui::Color32::from_black_alpha(110));
+        }
         painter.galley(text_pos, galley, text_color);
         response
     }

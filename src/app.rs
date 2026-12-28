@@ -28,8 +28,9 @@ use std::sync::mpsc::TryRecvError;
 use crate::jobs::{ConversionQueue, JobPhase, JobView, MAX_RETAINED_JOBS};
 
 use crate::settings::{
-    BitDepth, ChromaSubsampling, ColorSettings, ConversionSettings, HdrMode, OutputFormat,
-    OutputPreset, OutputResolution, PresetCodec, VisibleFormats,
+    BitDepth, ChromaSubsampling, ColorSettings, ConversionSettings, CoreResolution, HdrMode,
+    OutputFormat, OutputPreset, OutputResolution, PresetCodec, ResolutionPreset, VisibleFormats,
+    VisibleResolutions, MAX_VISIBLE_FORMATS, MAX_VISIBLE_RESOLUTIONS,
 };
 
 pub struct ConverterApp {
@@ -39,10 +40,18 @@ pub struct ConverterApp {
     active_preset: Option<String>,
     draft_codec: PresetCodec,
     draft_color: ColorSettings,
+    visible_resolutions: VisibleResolutions,
+    active_resolution_preset: Option<String>,
+    draft_res_width: u32,
+    draft_res_height: u32,
+    draft_res_name: String,
     settings_open: bool,
     settings_path: Option<PathBuf>,
     settings_notice: Option<String>,
     window_icon: Option<egui::TextureHandle>,
+    native_hwnd: isize,
+    native_rounded_corners: bool,
+    frameless_init_stage: u8,
     os_window_op_active: bool,
     last_screen_size: Option<egui::Vec2>,
     ffmpeg_encoders: crate::ffmpeg_encoders::FfmpegEncoderService,
@@ -70,10 +79,18 @@ impl Default for ConverterApp {
             active_preset: None,
             draft_codec: PresetCodec::Core(OutputFormat::Hevc),
             draft_color: ColorSettings::default(),
+            visible_resolutions: VisibleResolutions::default(),
+            active_resolution_preset: None,
+            draft_res_width: 2560,
+            draft_res_height: 1440,
+            draft_res_name: String::new(),
             settings_open: false,
             settings_path: None,
             settings_notice: None,
             window_icon: None,
+            native_hwnd: 0,
+            native_rounded_corners: false,
+            frameless_init_stage: 0,
             os_window_op_active: false,
             last_screen_size: None,
             ffmpeg_encoders: crate::ffmpeg_encoders::FfmpegEncoderService::default(),
@@ -105,11 +122,20 @@ struct FolderRun {
 
 impl ConverterApp {
     pub fn new() -> Self {
+        Self::new_with_hwnd(0)
+    }
+
+    pub fn new_with_hwnd(hwnd: isize) -> Self {
         let mut app = if let Some(path) = crate::settings_store::default_settings_path() {
             Self::with_settings_path(path)
         } else {
             Self::default()
         };
+        app.native_hwnd = hwnd;
+        if hwnd != 0 {
+            app.native_rounded_corners =
+                crate::ui_style::midnight::apply_windows_rounded_corners_hwnd(hwnd);
+        }
         app.ffmpeg.discover();
         app
     }
@@ -131,7 +157,15 @@ impl ConverterApp {
         self.active_preset = persisted.active_preset;
         self.conversion.custom_encoder = None;
         self.conversion.color = ColorSettings::default();
+        self.visible_resolutions = persisted.visible_resolutions;
+        self.conversion.resolution = persisted.resolution;
+        if let OutputResolution::Custom { width, height } = persisted.resolution {
+            self.conversion.custom_width = width;
+            self.conversion.custom_height = height;
+        }
+        self.active_resolution_preset = persisted.active_resolution_preset;
         self.ensure_valid_selected_format();
+        self.ensure_valid_selected_resolution();
         self.refresh_controls_backend();
     }
 
@@ -143,6 +177,9 @@ impl ConverterApp {
             visible_formats: self.visible_formats.clone(),
             output_format: self.conversion.output_format,
             active_preset: self.active_preset.clone(),
+            visible_resolutions: self.visible_resolutions.clone(),
+            resolution: self.conversion.resolution,
+            active_resolution_preset: self.active_resolution_preset.clone(),
         };
         match crate::settings_store::save_to_path(path, &snapshot) {
             Ok(()) => self.settings_notice = None,
@@ -174,7 +211,8 @@ impl ConverterApp {
             ctx.stop_dragging();
         }
 
-        let resize_state = crate::ui_style::midnight::handle_borderless_resize(ctx);
+        let resize_state =
+            crate::ui_style::midnight::handle_borderless_resize(ctx, self.native_rounded_corners);
         if resize_state.began_resize {
             self.os_window_op_active = true;
         }
@@ -182,6 +220,7 @@ impl ConverterApp {
             self.settings_open = false;
         }
         self.ensure_valid_selected_format();
+        self.ensure_valid_selected_resolution();
         self.ffmpeg.poll();
         if self.ffmpeg.take_downloaded() {
             // File replacement invalidates proof even if path/version text is unchanged.
@@ -190,15 +229,21 @@ impl ConverterApp {
         }
         self.ffmpeg_encoders.select(self.ffmpeg.verified().cloned());
         self.ffmpeg_encoders.poll();
-        // Discovery is scoped to executable and codec, never slider positions.
-        // Re-selecting the same executable/codec pair does not restart checks.
-        self.gpu.select_format(
-            self.ffmpeg.verified().cloned(), self.conversion.output_format,
-        );
+        // Discovery is scoped to executable, codec, and color settings, never slider positions.
+        // Re-selecting an already-probed preset hits the session cache without re-running FFmpeg.
+        if self.conversion.custom_encoder.is_none() {
+            self.gpu.select_format_with_color(
+                self.ffmpeg.verified().cloned(),
+                self.conversion.output_format,
+                self.conversion.color,
+            );
+        }
         self.gpu.poll();
         let available = self.ffmpeg.verified()
-            .map(|ffmpeg| self.gpu.backends_for_format(
-                ffmpeg, self.conversion.output_format,
+            .map(|ffmpeg| self.gpu.backends_for_format_and_color(
+                ffmpeg,
+                self.conversion.output_format,
+                self.conversion.color,
             )).unwrap_or_default();
         self.conversion.use_gpu = self.conversion.custom_encoder.is_none()
             && self.backend_selection.selected(&available).brand().is_some();
@@ -217,10 +262,10 @@ impl ConverterApp {
 
         if !self.settings_open {
             egui::TopBottomPanel::top("navigation")
+                .show_separator_line(true)
                 .frame(
                     egui::Frame::new()
                         .fill(crate::ui_style::midnight::PANEL_BG)
-                        .stroke(egui::Stroke::new(1.0, crate::ui_style::midnight::CARD_BORDER))
                         .inner_margin(egui::Margin::symmetric(10, 4)),
                 )
                 .show(ctx, |ui| {
@@ -238,10 +283,10 @@ impl ConverterApp {
         }
 
         egui::TopBottomPanel::bottom("application_status")
+            .show_separator_line(true)
             .frame(
                 egui::Frame::new()
                     .fill(crate::ui_style::midnight::PANEL_BG)
-                    .stroke(egui::Stroke::new(1.0, crate::ui_style::midnight::CARD_BORDER))
                     .inner_margin(egui::Margin::symmetric(10, 4)),
             )
             .show(ctx, |ui| {
@@ -308,10 +353,10 @@ impl ConverterApp {
         let is_maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
         egui::TopBottomPanel::top("title_bar")
             .exact_height(30.0)
+            .show_separator_line(true)
             .frame(
                 egui::Frame::new()
                     .fill(crate::ui_style::midnight::title_bar_bg())
-                    .stroke(egui::Stroke::new(1.0, crate::ui_style::midnight::CARD_BORDER))
                     .inner_margin(egui::Margin::symmetric(10, 4)),
             )
             .show(ctx, |ui| {
@@ -497,7 +542,7 @@ impl ConverterApp {
                 .visible_formats
                 .presets()
                 .iter()
-                .find(|p| p.name == active_name)
+                .find(|p| p.enabled && p.name == active_name)
                 .cloned()
             {
                 preset.apply_to(&mut self.conversion);
@@ -512,9 +557,36 @@ impl ConverterApp {
                 self.conversion.output_format = first_core;
                 self.conversion.custom_encoder = None;
                 self.conversion.color = ColorSettings::default();
-            } else if let Some(first_preset) = self.visible_formats.presets().first().cloned() {
+            } else if let Some(first_preset) = self.visible_formats.visible_presets().into_iter().next() {
                 self.active_preset = Some(first_preset.name.clone());
                 first_preset.apply_to(&mut self.conversion);
+            }
+        }
+    }
+
+    fn ensure_valid_selected_resolution(&mut self) {
+        if let Some(active_name) = self.active_resolution_preset.clone() {
+            if let Some(preset) = self
+                .visible_resolutions
+                .presets()
+                .iter()
+                .find(|p| p.enabled && p.name == active_name)
+                .cloned()
+            {
+                self.conversion.resolution = preset.to_output_resolution();
+                return;
+            }
+            self.active_resolution_preset = None;
+            self.conversion.resolution = OutputResolution::NoChange;
+        }
+        if let Some(core) = CoreResolution::from_output_resolution(self.conversion.resolution) {
+            if !self.visible_resolutions.is_enabled(core) {
+                if let Some(first_core) = self.visible_resolutions.visible().into_iter().next() {
+                    self.conversion.resolution = first_core.to_output_resolution();
+                } else if let Some(first_preset) = self.visible_resolutions.visible_presets().into_iter().next() {
+                    self.active_resolution_preset = Some(first_preset.name.clone());
+                    self.conversion.resolution = first_preset.to_output_resolution();
+                }
             }
         }
     }
@@ -558,8 +630,15 @@ impl ConverterApp {
                     self.conversion.color = ColorSettings::default();
                     self.draft_codec = PresetCodec::Core(OutputFormat::Hevc);
                     self.draft_color = ColorSettings::default();
+                    self.visible_resolutions = VisibleResolutions::default();
+                    self.active_resolution_preset = None;
+                    self.conversion.resolution = OutputResolution::NoChange;
+                    self.draft_res_width = 2560;
+                    self.draft_res_height = 1440;
+                    self.draft_res_name.clear();
                     self.encoder_filter.clear();
                     self.ensure_valid_selected_format();
+                    self.ensure_valid_selected_resolution();
                     self.save_persisted_settings();
                 }
             });
@@ -571,16 +650,54 @@ impl ConverterApp {
         }
 
         ui.add_space(8.0);
-        // Card 1: Output Preset Builder (Codec from FFmpeg + HDR + Bit Depth + Chroma)
+        // Card 1: Output formats (up to 9 total: built-in + custom presets)
         crate::ui_style::midnight::card_frame().show(ui, |ui| {
             ui.set_width(card_inner_w);
             ui.set_max_width(card_inner_w);
-            ui.label(egui::RichText::new("Create output preset").strong());
-            ui.label(
-                egui::RichText::new("Build presets from FFmpeg video encoders, HDR mode, bit depth, and chroma subsampling to add to the front-page selector.")
-                    .color(crate::ui_style::midnight::TEXT_MUTED),
-            );
+            let format_count = self.visible_formats.enabled_count();
+            let formats_full = self.visible_formats.is_full();
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Output formats shown on front page").strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{format_count} / {MAX_VISIBLE_FORMATS}"))
+                            .color(if formats_full {
+                                crate::ui_style::midnight::ACCENT_AMBER_TEXT
+                            } else {
+                                crate::ui_style::midnight::TEXT_MUTED
+                            }),
+                    );
+                });
+            });
+            ui.add_space(4.0);
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Built-in:").color(crate::ui_style::midnight::TEXT_MUTED));
+                for format in OutputFormat::ALL {
+                    let mut checked = self.visible_formats.is_enabled(format);
+                    let blocked = (checked && format_count <= 1) || (!checked && formats_full);
+                    if ui
+                        .add_enabled(!blocked, egui::Checkbox::new(&mut checked, format.label()))
+                        .on_hover_text(format.description())
+                        .changed()
+                        && self.visible_formats.set_enabled(format, checked)
+                    {
+                        self.ensure_valid_selected_format();
+                        self.save_persisted_settings();
+                        if self.conversion.custom_encoder.is_none() {
+                            self.gpu.select_format_with_color(
+                                self.ffmpeg.verified().cloned(),
+                                self.conversion.output_format,
+                                self.conversion.color,
+                            );
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                }
+            });
+
             ui.add_space(6.0);
+            ui.label(egui::RichText::new("Create output preset").strong());
 
             // Encoder filter + selector
             ui.horizontal(|ui| {
@@ -718,6 +835,7 @@ impl ConverterApp {
             ui.add_space(6.0);
             let draft_preset = OutputPreset::from_parts(self.draft_codec.clone(), self.draft_color);
             let already_added = self.visible_formats.has_preset_name(&draft_preset.name);
+            let can_add_format = !already_added && !formats_full;
             let well_w = (card_inner_w - 14.0).max(1.0);
             let add_btn_w = 104.0;
             let info_w = (well_w - add_btn_w - gap).max(120.0);
@@ -745,15 +863,21 @@ impl ConverterApp {
                         );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let add_label = if already_added { "Added" } else { "+ Add preset" };
-                        let btn = if already_added {
+                        let add_label = if already_added {
+                            "Added"
+                        } else if formats_full {
+                            "Limit 9/9"
+                        } else {
+                            "+ Add preset"
+                        };
+                        let btn = if !can_add_format {
                             egui::Button::new(add_label)
                         } else {
                             egui::Button::new(egui::RichText::new(add_label).color(egui::Color32::WHITE))
                                 .fill(crate::ui_style::midnight::ACCENT_CYAN_FILL)
                                 .stroke(egui::Stroke::new(1.0, crate::ui_style::midnight::ACCENT_CYAN))
                         };
-                        if ui.add_enabled(!already_added, btn).clicked() {
+                        if ui.add_enabled(can_add_format, btn).clicked() {
                             if self.visible_formats.add_preset(draft_preset) {
                                 self.save_persisted_settings();
                             }
@@ -762,46 +886,11 @@ impl ConverterApp {
                     });
                 });
             });
-        });
-
-        ui.add_space(8.0);
-        // Card 2: Front-page Output Format Selector contents
-        crate::ui_style::midnight::card_frame().show(ui, |ui| {
-            ui.set_width(card_inner_w);
-            ui.set_max_width(card_inner_w);
-            ui.label(egui::RichText::new("Output formats shown on front page").strong());
-            ui.add_space(4.0);
-
-            let enabled_count = self.visible_formats.enabled_count();
-            ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("Built-in:").color(crate::ui_style::midnight::TEXT_MUTED));
-                for format in OutputFormat::ALL {
-                    let mut checked = self.visible_formats.is_enabled(format);
-                    let is_last = checked && enabled_count <= 1;
-                    if ui
-                        .add_enabled(!is_last, egui::Checkbox::new(&mut checked, format.label()))
-                        .on_hover_text(format.description())
-                        .changed()
-                        && self.visible_formats.set_enabled(format, checked)
-                    {
-                        self.ensure_valid_selected_format();
-                        self.save_persisted_settings();
-                        if self.conversion.custom_encoder.is_none() {
-                            self.gpu.select_format(
-                                self.ffmpeg.verified().cloned(),
-                                self.conversion.output_format,
-                            );
-                        }
-                        ui.ctx().request_repaint();
-                    }
-                }
-            });
 
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("Custom presets").color(crate::ui_style::midnight::TEXT_MUTED));
-            let well_w = (card_inner_w - 14.0).max(1.0);
+            ui.label(egui::RichText::new("Custom format presets").color(crate::ui_style::midnight::TEXT_MUTED));
             let mut remove_idx = None;
-            let mut select_preset: Option<OutputPreset> = None;
+            let mut toggle_preset: Option<(usize, bool)> = None;
             let presets: Vec<OutputPreset> = self.visible_formats.presets().to_vec();
             let total_enabled = self.visible_formats.enabled_count();
             crate::ui_style::midnight::well_frame().show(ui, |ui| {
@@ -809,45 +898,47 @@ impl ConverterApp {
                 ui.set_max_width(well_w);
                 if presets.is_empty() {
                     ui.label(
-                        egui::RichText::new("No custom presets yet. Build one above (e.g. AV2-SDR-8BIT-4:2:0 or HEVC-HDR10-10BIT-4:2:0) and click + Add preset.")
+                        egui::RichText::new("No custom presets yet. Build one above (e.g. AV2-SDR-8BIT-4:2:0) and click + Add preset.")
                             .color(crate::ui_style::midnight::TEXT_MUTED),
                     );
                 } else {
                     egui::ScrollArea::vertical()
                         .id_salt("settings_custom_presets_list")
                         .auto_shrink([false, true])
-                        .max_height(150.0)
+                        .max_height(130.0)
                         .show(ui, |ui| {
                             for (idx, preset) in presets.iter().enumerate() {
-                                let is_active =
-                                    self.active_preset.as_deref() == Some(preset.name.as_str());
+                                let mut checked = preset.enabled;
+                                let toggle_blocked = (checked && total_enabled <= 1) || (!checked && formats_full);
+                                let remove_blocked = checked && total_enabled <= 1;
                                 ui.horizontal(|ui| {
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         if ui
-                                            .add_enabled(total_enabled > 1, egui::Button::new("Remove"))
+                                            .add_enabled(!remove_blocked, egui::Button::new("Remove"))
                                             .clicked()
                                         {
                                             remove_idx = Some(idx);
                                         }
-                                        if ui
-                                            .add_enabled(
-                                                !is_active,
-                                                egui::Button::new(if is_active { "Active" } else { "Use" }),
-                                            )
-                                            .clicked()
-                                        {
-                                            select_preset = Some(preset.clone());
-                                        }
                                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                            ui.label(
-                                                egui::RichText::new(&preset.name)
-                                                    .strong()
-                                                    .color(if is_active {
-                                                        crate::ui_style::midnight::ACCENT_CYAN
-                                                    } else {
-                                                        crate::ui_style::midnight::TEXT_PRIMARY
-                                                    }),
-                                            );
+                                            if ui
+                                                .add_enabled(
+                                                    !toggle_blocked,
+                                                    egui::Checkbox::new(
+                                                        &mut checked,
+                                                        egui::RichText::new(&preset.name)
+                                                            .strong()
+                                                            .color(if preset.enabled {
+                                                                crate::ui_style::midnight::TEXT_PRIMARY
+                                                            } else {
+                                                                crate::ui_style::midnight::TEXT_MUTED
+                                                            }),
+                                                    ),
+                                                )
+                                                .on_hover_text("Show this preset in the front-page Output format list")
+                                                .changed()
+                                            {
+                                                toggle_preset = Some((idx, checked));
+                                            }
                                             ui.add(
                                                 egui::Label::new(
                                                     egui::RichText::new(preset.summary())
@@ -862,28 +953,240 @@ impl ConverterApp {
                         });
                 }
             });
-            if let Some(preset) = select_preset {
-                self.active_preset = Some(preset.name.clone());
-                preset.apply_to(&mut self.conversion);
-                self.save_persisted_settings();
-                if self.conversion.custom_encoder.is_none() {
-                    self.gpu.select_format(
-                        self.ffmpeg.verified().cloned(),
-                        self.conversion.output_format,
-                    );
+            if let Some((idx, enabled)) = toggle_preset {
+                if self.visible_formats.set_preset_enabled(idx, enabled) {
+                    self.ensure_valid_selected_format();
+                    self.save_persisted_settings();
+                    if self.conversion.custom_encoder.is_none() {
+                        self.gpu.select_format_with_color(
+                            self.ffmpeg.verified().cloned(),
+                            self.conversion.output_format,
+                            self.conversion.color,
+                        );
+                    }
+                    ui.ctx().request_repaint();
                 }
-                ui.ctx().request_repaint();
             }
             if let Some(idx) = remove_idx {
                 if self.visible_formats.remove_preset(idx) {
                     self.ensure_valid_selected_format();
                     self.save_persisted_settings();
                     if self.conversion.custom_encoder.is_none() {
-                        self.gpu.select_format(
+                        self.gpu.select_format_with_color(
                             self.ffmpeg.verified().cloned(),
                             self.conversion.output_format,
+                            self.conversion.color,
                         );
                     }
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
+
+        ui.add_space(8.0);
+        // Card 2: Output resolutions (up to 9 total: built-in + custom resolution presets)
+        crate::ui_style::midnight::card_frame().show(ui, |ui| {
+            ui.set_width(card_inner_w);
+            ui.set_max_width(card_inner_w);
+            let res_count = self.visible_resolutions.enabled_count();
+            let res_full = self.visible_resolutions.is_full();
+            let gap = ui.spacing().item_spacing.x;
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Output resolutions shown on front page").strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{res_count} / {MAX_VISIBLE_RESOLUTIONS}"))
+                            .color(if res_full {
+                                crate::ui_style::midnight::ACCENT_AMBER_TEXT
+                            } else {
+                                crate::ui_style::midnight::TEXT_MUTED
+                            }),
+                    );
+                });
+            });
+            ui.add_space(4.0);
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("Built-in:").color(crate::ui_style::midnight::TEXT_MUTED));
+                for core in CoreResolution::ALL {
+                    let mut checked = self.visible_resolutions.is_enabled(core);
+                    let blocked = (checked && res_count <= 1) || (!checked && res_full);
+                    if ui
+                        .add_enabled(!blocked, egui::Checkbox::new(&mut checked, core.label()))
+                        .on_hover_text(core.description())
+                        .changed()
+                        && self.visible_resolutions.set_enabled(core, checked)
+                    {
+                        self.ensure_valid_selected_resolution();
+                        self.save_persisted_settings();
+                        ui.ctx().request_repaint();
+                    }
+                }
+            });
+
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("Create resolution preset").strong());
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("W").color(crate::ui_style::midnight::TEXT_MUTED));
+                ui.add_sized(
+                    egui::vec2(66.0, 22.0),
+                    egui::DragValue::new(&mut self.draft_res_width)
+                        .range(crate::settings::CUSTOM_RESOLUTION_MIN..=crate::settings::CUSTOM_RESOLUTION_MAX)
+                        .speed(2.0),
+                );
+                ui.label(egui::RichText::new("×").color(crate::ui_style::midnight::TEXT_MUTED));
+                ui.label(egui::RichText::new("H").color(crate::ui_style::midnight::TEXT_MUTED));
+                ui.add_sized(
+                    egui::vec2(66.0, 22.0),
+                    egui::DragValue::new(&mut self.draft_res_height)
+                        .range(crate::settings::CUSTOM_RESOLUTION_MIN..=crate::settings::CUSTOM_RESOLUTION_MAX)
+                        .speed(2.0),
+                );
+                let name_w = (ui.available_width()).max(110.0);
+                ui.add_sized(
+                    egui::vec2(name_w, 22.0),
+                    egui::TextEdit::singleline(&mut self.draft_res_name)
+                        .hint_text("Optional label (e.g. 1440p, 4K)"),
+                );
+            });
+
+            ui.add_space(6.0);
+            let draft_res = ResolutionPreset::from_dimensions(
+                Some(&self.draft_res_name),
+                self.draft_res_width,
+                self.draft_res_height,
+            );
+            let already_added = self.visible_resolutions.has_preset(&draft_res);
+            let can_add_res = !already_added && !res_full;
+            let well_w = (card_inner_w - 14.0).max(1.0);
+            let add_btn_w = 120.0;
+            let info_w = (well_w - add_btn_w - gap).max(120.0);
+            crate::ui_style::midnight::well_frame().show(ui, |ui| {
+                ui.set_width(well_w);
+                ui.set_max_width(well_w);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(info_w);
+                        ui.set_max_width(info_w);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&draft_res.name)
+                                    .strong()
+                                    .color(crate::ui_style::midnight::ACCENT_CYAN),
+                            )
+                            .truncate(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(draft_res.summary())
+                                    .color(crate::ui_style::midnight::TEXT_MUTED),
+                            )
+                            .truncate(),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let add_label = if already_added {
+                            "Added"
+                        } else if res_full {
+                            "Limit 9/9"
+                        } else {
+                            "+ Add resolution"
+                        };
+                        let btn = if !can_add_res {
+                            egui::Button::new(add_label)
+                        } else {
+                            egui::Button::new(egui::RichText::new(add_label).color(egui::Color32::WHITE))
+                                .fill(crate::ui_style::midnight::ACCENT_CYAN_FILL)
+                                .stroke(egui::Stroke::new(1.0, crate::ui_style::midnight::ACCENT_CYAN))
+                        };
+                        if ui.add_enabled(can_add_res, btn).clicked() {
+                            if self.visible_resolutions.add_preset(draft_res) {
+                                self.draft_res_name.clear();
+                                self.save_persisted_settings();
+                            }
+                            ui.ctx().request_repaint();
+                        }
+                    });
+                });
+            });
+
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("Custom resolution presets").color(crate::ui_style::midnight::TEXT_MUTED));
+            let mut remove_res_idx = None;
+            let mut toggle_res_preset: Option<(usize, bool)> = None;
+            let res_presets: Vec<ResolutionPreset> = self.visible_resolutions.presets().to_vec();
+            let total_res_enabled = self.visible_resolutions.enabled_count();
+            crate::ui_style::midnight::well_frame().show(ui, |ui| {
+                ui.set_width(well_w);
+                ui.set_max_width(well_w);
+                if res_presets.is_empty() {
+                    ui.label(
+                        egui::RichText::new("No custom resolutions yet. Enter width and height above and click + Add resolution.")
+                            .color(crate::ui_style::midnight::TEXT_MUTED),
+                    );
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("settings_custom_resolutions_list")
+                        .auto_shrink([false, true])
+                        .max_height(120.0)
+                        .show(ui, |ui| {
+                            for (idx, preset) in res_presets.iter().enumerate() {
+                                let mut checked = preset.enabled;
+                                let toggle_blocked = (checked && total_res_enabled <= 1) || (!checked && res_full);
+                                let remove_blocked = checked && total_res_enabled <= 1;
+                                ui.horizontal(|ui| {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui
+                                            .add_enabled(!remove_blocked, egui::Button::new("Remove"))
+                                            .clicked()
+                                        {
+                                            remove_res_idx = Some(idx);
+                                        }
+                                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                            if ui
+                                                .add_enabled(
+                                                    !toggle_blocked,
+                                                    egui::Checkbox::new(
+                                                        &mut checked,
+                                                        egui::RichText::new(&preset.name)
+                                                            .strong()
+                                                            .color(if preset.enabled {
+                                                                crate::ui_style::midnight::TEXT_PRIMARY
+                                                            } else {
+                                                                crate::ui_style::midnight::TEXT_MUTED
+                                                            }),
+                                                    ),
+                                                )
+                                                .on_hover_text("Show this resolution in the front-page Output resolution list")
+                                                .changed()
+                                            {
+                                                toggle_res_preset = Some((idx, checked));
+                                            }
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(preset.summary())
+                                                        .color(crate::ui_style::midnight::TEXT_MUTED),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
+                                    });
+                                });
+                            }
+                        });
+                }
+            });
+            if let Some((idx, enabled)) = toggle_res_preset {
+                if self.visible_resolutions.set_preset_enabled(idx, enabled) {
+                    self.ensure_valid_selected_resolution();
+                    self.save_persisted_settings();
+                    ui.ctx().request_repaint();
+                }
+            }
+            if let Some(idx) = remove_res_idx {
+                if self.visible_resolutions.remove_preset(idx) {
+                    self.ensure_valid_selected_resolution();
+                    self.save_persisted_settings();
                     ui.ctx().request_repaint();
                 }
             }
@@ -1060,16 +1363,21 @@ impl ConverterApp {
         if self.conversion.custom_encoder.is_some() {
             return Vec::new();
         }
-        self.backend_selection.candidates(&self.gpu.backends_for_format(
-            ffmpeg, self.conversion.output_format,
+        self.backend_selection.candidates(&self.gpu.backends_for_format_and_color(
+            ffmpeg,
+            self.conversion.output_format,
+            self.conversion.color,
         ))
     }
 
     fn conversion_profile_ready(&self, ffmpeg: &VerifiedFfmpeg) -> bool {
         self.conversion.custom_encoder.is_some()
             || self.backend_selection.cpu_pinned()
-            || self.gpu.is_settled_for_format(
-                ffmpeg, self.conversion.output_format, &self.conversion.controls,
+            || self.gpu.is_settled_for_format_and_color(
+                ffmpeg,
+                self.conversion.output_format,
+                self.conversion.color,
+                &self.conversion.controls,
             )
     }
 
@@ -1104,34 +1412,41 @@ impl ConverterApp {
 
     fn show_conversion_header(&mut self, ui: &mut egui::Ui) {
         let inner_w = (ui.available_width() - 24.0).max(1.0);
+        let mut headline_rect = egui::Rect::NOTHING;
         let banner = egui::Frame::new()
             .fill(crate::ui_style::midnight::DROP_BG)
             .corner_radius(egui::CornerRadius::same(8))
-            .inner_margin(egui::Margin::symmetric(12, 3))
+            .inner_margin(egui::Margin::symmetric(12, 6))
             .show(ui, |ui| {
                 ui.set_width(inner_w);
                 ui.set_max_width(inner_w);
                 ui.vertical_centered(|ui| {
                     let mut font = egui::TextStyle::Heading.resolve(ui.style());
                     font.size = (font.size - 1.0).max(egui::TextStyle::Body.resolve(ui.style()).size);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new("Drop files anywhere to convert")
-                                .font(font)
-                                .color(crate::ui_style::midnight::ACCENT_AMBER_TEXT),
+                    let resp = ui
+                        .add(
+                            egui::Label::new(
+                                egui::RichText::new("Drop files anywhere to convert")
+                                    .font(font)
+                                    .color(crate::ui_style::midnight::TEXT_PRIMARY),
+                            )
+                            .wrap(),
                         )
-                        .wrap(),
-                    )
-                    .on_hover_text("Drop files anywhere in the program window to convert");
+                        .on_hover_text("Drop files anywhere in the program window to convert");
+                    headline_rect = resp.rect;
                 });
             });
-        crate::ui_style::midnight::draw_dashed_rect(
+        crate::ui_style::midnight::draw_nordic_drop_banner_border(
             ui.painter(),
             banner.response.rect.shrink(0.5),
-            egui::Stroke::new(1.0, crate::ui_style::midnight::DROP_BORDER),
-            6.0,
-            4.0,
         );
+        if headline_rect.width() > 0.0 && headline_rect.left() - banner.response.rect.left() >= 22.0 {
+            crate::ui_style::midnight::draw_drop_target_icon(
+                ui.painter(),
+                egui::pos2(headline_rect.left() - 14.0, headline_rect.center().y),
+                crate::ui_style::midnight::TEXT_MUTED,
+            );
+        }
     }
 
     fn show_queue(
@@ -1198,10 +1513,10 @@ impl ConverterApp {
         ui.add_space(2.0);
         // Content-relative measurements cancel the outer scroll offset. Never use
         // the unbounded scrolling UI's available height or its shifted screen y.
-        // Subtract well_frame top/bottom margin+stroke (14px) + bottom breathing room
-        // so the log box fills the viewport cleanly without activating outer scroll.
+        // Subtract well_frame top/bottom margin+stroke (14px) + 1px breathing room
+        // so the log box bottom aligns tightly (~5px gap) above the status bar.
         let used_height = ui.next_widget_position().y - content_top;
-        let log_height = (viewport_height - used_height - 26.0).max(76.0);
+        let log_height = (viewport_height - used_height - 15.0).max(52.0);
         let well_inner_w = (viewport_width - 14.0).max(1.0);
         crate::ui_style::midnight::well_frame().show(ui, |ui| {
             ui.set_width(well_inner_w);
@@ -1385,8 +1700,10 @@ impl ConverterApp {
             || self.gpu.error().is_some()
         {
             let available = self.ffmpeg.verified()
-                .map(|ffmpeg| self.gpu.backends_for_format(
-                    ffmpeg, self.conversion.output_format,
+                .map(|ffmpeg| self.gpu.backends_for_format_and_color(
+                    ffmpeg,
+                    self.conversion.output_format,
+                    self.conversion.color,
                 )).unwrap_or_default();
             self.controls_backend = self.backend_selection.selected(&available).brand();
         }
@@ -1478,31 +1795,54 @@ impl ConverterApp {
                         );
                     },
                 );
-                let selected_res = self.conversion.resolution.label();
+                let previous_resolution = self.conversion.resolution;
+                let previous_res_preset = self.active_resolution_preset.clone();
+                let visible_core_res = self.visible_resolutions.visible();
+                let res_presets: Vec<ResolutionPreset> = self.visible_resolutions.visible_presets();
+                let selected_res = self
+                    .active_resolution_preset
+                    .as_deref()
+                    .unwrap_or_else(|| self.conversion.resolution.label());
                 let custom_choice = OutputResolution::custom(
                     self.conversion.custom_width,
                     self.conversion.custom_height,
                 );
                 egui::ComboBox::from_id_salt("conversion_resolution")
                     .width(card_inner_w)
+                    .height(320.0)
                     .selected_text(selected_res)
                     .show_ui(ui, |ui| {
-                        for choice in [
-                            OutputResolution::NoChange,
-                            OutputResolution::P720,
-                            OutputResolution::P1080,
-                            custom_choice,
-                        ] {
-                            let is_selected = match (self.conversion.resolution, choice) {
-                                (OutputResolution::Custom { .. }, OutputResolution::Custom { .. }) => true,
-                                (a, b) => a == b,
-                            };
-                            if ui.selectable_label(is_selected, choice.label()).clicked() {
-                                self.conversion.resolution = choice;
+                        for core in visible_core_res {
+                            let target = core.to_output_resolution();
+                            let is_selected = self.active_resolution_preset.is_none()
+                                && self.conversion.resolution == target;
+                            if ui.selectable_label(is_selected, core.label()).clicked() {
+                                self.active_resolution_preset = None;
+                                self.conversion.resolution = target;
                             }
                         }
+                        if !res_presets.is_empty() {
+                            ui.separator();
+                            for preset in res_presets {
+                                let is_selected = self.active_resolution_preset.as_deref()
+                                    == Some(preset.name.as_str());
+                                if ui.selectable_label(is_selected, &preset.name).clicked() {
+                                    self.active_resolution_preset = Some(preset.name.clone());
+                                    self.conversion.resolution = preset.to_output_resolution();
+                                    self.conversion.custom_width = preset.width;
+                                    self.conversion.custom_height = preset.height;
+                                }
+                            }
+                        }
+                        ui.separator();
+                        let is_adhoc_custom = self.active_resolution_preset.is_none()
+                            && self.conversion.resolution.is_custom();
+                        if ui.selectable_label(is_adhoc_custom, custom_choice.label()).clicked() {
+                            self.active_resolution_preset = None;
+                            self.conversion.resolution = custom_choice;
+                        }
                     });
-                if self.conversion.resolution.is_custom() {
+                if self.active_resolution_preset.is_none() && self.conversion.resolution.is_custom() {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         ui.label(egui::RichText::new("W").color(crate::ui_style::midnight::TEXT_MUTED));
@@ -1528,6 +1868,12 @@ impl ConverterApp {
                         }
                     });
                 }
+                if self.conversion.resolution != previous_resolution
+                    || self.active_resolution_preset != previous_res_preset
+                {
+                    self.save_persisted_settings();
+                    ui.ctx().request_repaint();
+                }
 
                 let previous_format = self.conversion.output_format;
                 let previous_custom = self.conversion.custom_encoder.clone();
@@ -1537,13 +1883,14 @@ impl ConverterApp {
                         .color(crate::ui_style::midnight::TEXT_MUTED),
                 );
                 let visible_formats = self.visible_formats.visible();
-                let presets: Vec<OutputPreset> = self.visible_formats.presets().to_vec();
+                let presets: Vec<OutputPreset> = self.visible_formats.visible_presets();
                 let selected_format_label = self
                     .active_preset
                     .as_deref()
                     .unwrap_or_else(|| self.conversion.output_format.label());
                 egui::ComboBox::from_id_salt("conversion_output_format")
                     .width(card_inner_w)
+                    .height(320.0)
                     .selected_text(selected_format_label)
                     .show_ui(ui, |ui| {
                         for format in visible_formats {
@@ -1574,8 +1921,10 @@ impl ConverterApp {
                 {
                     self.save_persisted_settings();
                     if self.conversion.custom_encoder.is_none() {
-                        self.gpu.select_format(
-                            self.ffmpeg.verified().cloned(), self.conversion.output_format,
+                        self.gpu.select_format_with_color(
+                            self.ffmpeg.verified().cloned(),
+                            self.conversion.output_format,
+                            self.conversion.color,
                         );
                     }
                     ui.ctx().request_repaint();
@@ -1586,15 +1935,30 @@ impl ConverterApp {
                 ui.checkbox(&mut self.conversion.no_sound, "Remove sound");
             });
 
+            // Stacked Repair + Rotation card sits in the right column below Output settings.
             ui.add_space(6.0);
-            crate::ui_style::midnight::card_frame().show(ui, |ui| {
-                ui.set_width(card_inner_w);
-                ui.set_max_width(card_inner_w);
-                ui.spacing_mut().item_spacing.y = 3.0;
+            repair_ui::show(ui, &mut self.conversion.repair, &mut self.conversion.rotation);
+
+            let changed = conversion_controls_ui::show(
+                &mut columns[0], &mut self.conversion.controls, self.controls_backend,
+                self.conversion.output_format,
+            );
+            if changed {
+                columns[0].ctx().request_repaint();
+            }
+
+            // Batch convert card sits in the left column below the three sliders.
+            let left_ui = &mut columns[0];
+            left_ui.add_space(6.0);
+            let left_card_inner_w = (left_width - 18.0).max(1.0);
+            crate::ui_style::midnight::card_frame().show(left_ui, |ui| {
+                ui.set_width(left_card_inner_w);
+                ui.set_max_width(left_card_inner_w);
+                ui.spacing_mut().item_spacing.y = 4.0;
                 ui.label(egui::RichText::new("Batch convert").strong());
                 ui.horizontal(|ui| {
-                    let browse_w = 60.0;
-                    let path_outer_w = (card_inner_w - browse_w - ui.spacing().item_spacing.x).max(40.0);
+                    let browse_w = 64.0;
+                    let path_outer_w = (left_card_inner_w - browse_w - ui.spacing().item_spacing.x).max(40.0);
                     let path_inner_w = (path_outer_w - 10.0).max(20.0);
                     egui::Frame::new()
                         .fill(crate::ui_style::midnight::WELL_BG)
@@ -1625,11 +1989,13 @@ impl ConverterApp {
                         }
                     }
                 });
-                if ui.checkbox(&mut self.conversion.include_subfolders, "Include subfolders").changed() {
-                    self.stop_watch("Watchfolder stopped because its subfolder scope changed.");
-                }
-                self.show_watch_checkbox(ui);
-                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut self.conversion.include_subfolders, "Include subfolders").changed() {
+                        self.stop_watch("Watchfolder stopped because its subfolder scope changed.");
+                    }
+                    ui.add_space(6.0);
+                    self.show_watch_checkbox(ui);
+                });
                 let can_start = self.watch.is_none() && self.watch_confirmation.is_none()
                     && self.folder_scan.is_none() && !self.folder_picker.is_busy()
                     && self.conversion.folder.is_some()
@@ -1650,7 +2016,7 @@ impl ConverterApp {
                         egui::Button::new(
                             egui::RichText::new("Start").font(font).color(egui::Color32::TRANSPARENT),
                         )
-                        .min_size(egui::vec2(card_inner_w, 26.0)),
+                        .min_size(egui::vec2(left_card_inner_w, 26.0)),
                     );
                     let fill = if can_start && response.is_pointer_button_down_on() {
                         crate::ui_style::midnight::ACCENT_CYAN_DOWN
@@ -1687,15 +2053,6 @@ impl ConverterApp {
                     ui.small(&self.folder_status);
                 }
             });
-
-            let changed = conversion_controls_ui::show(
-                &mut columns[0], &mut self.conversion.controls, self.controls_backend,
-                self.conversion.output_format,
-            );
-            if changed {
-                columns[0].ctx().request_repaint();
-            }
-            repair_ui::show(&mut columns[0], &mut self.conversion.repair);
             parent_ui.advance_cursor_after_rect(columns[0].min_rect().union(columns[1].min_rect()));
         });
 
@@ -1721,8 +2078,20 @@ impl eframe::App for ConverterApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Match Podcontrol's startup sequence: create decorated native window, switch off
+        // decorations via ViewportCommand::Decorations(false), and re-apply DWM rounded corners.
+        if self.frameless_init_stage == 0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+            self.frameless_init_stage = 1;
+            ctx.request_repaint();
+        } else if self.frameless_init_stage == 1 {
+            if self.native_hwnd != 0 {
+                self.native_rounded_corners =
+                    crate::ui_style::midnight::apply_windows_rounded_corners_hwnd(self.native_hwnd);
+            }
+            self.frameless_init_stage = 2;
+        }
         self.show(ctx);
-
     }
 }
 
@@ -1792,7 +2161,7 @@ mod tests {
                 .max(egui::TextStyle::Body.resolve(&ctx.style()).size);
             assert!((headline.galley.job.sections[0].format.font_id.size - expected_font).abs() < 0.01);
             assert_eq!(headline.galley.job.sections[0].format.color,
-                crate::ui_style::midnight::ACCENT_AMBER_TEXT);
+                crate::ui_style::midnight::TEXT_PRIMARY);
             let ffmpeg = texts.iter().find(|text| text.galley.job.text == "FFmpeg").unwrap();
             assert!(ffmpeg.pos.y < headline.pos.y, "FFmpeg status pill sits above the drop banner");
         }
@@ -1836,7 +2205,7 @@ mod tests {
                     .unwrap_or_else(|| panic!("Missing Convert label: {label}"))
             };
             let resolution = find("Output resolution (downscale only)");
-            let choice = find("No change");
+            let choice = find("Same as original");
             let format = find("Output format");
             let selected_format = find("H.264");
             assert!(format.pos.y > resolution.pos.y);
@@ -1876,9 +2245,15 @@ mod tests {
             previous_slider_centers = Some(slider_centers);
             let include = find("Include subfolders");
             let monitor = find("Monitor folder");
-            assert!(monitor.pos.y > include.pos.y);
-            assert!(start.pos.y > monitor.pos.y);
-            assert!((monitor.pos.x - include.pos.x).abs() <= 1.0);
+            // Batch convert now lives under the sliders on the left, with side-by-side checkboxes.
+            assert!(batch.pos.x < resolution.pos.x, "Batch convert belongs under the sliders on the left");
+            for label in ["Worst but small", "Fast but big", "Big file", "(CRF23)", "(fast)"] {
+                let caption = find(label);
+                assert!(batch.pos.y > caption.pos.y + caption.galley.size().y);
+            }
+            assert!((monitor.pos.y - include.pos.y).abs() <= 1.0);
+            assert!(monitor.pos.x > include.pos.x);
+            assert!(start.pos.y > include.pos.y);
             find("No folder selected");
 
             assert!(!texts.iter().any(|text| {
@@ -1892,21 +2267,22 @@ mod tests {
             }));
             assert!(app.folder_scan.is_none());
             assert!(app.jobs.is_none());
+            // Repair now lives in the right column under Output settings with stacked rows.
             let repair_heading = find("Repair");
-            assert!(repair_heading.pos.x < resolution.pos.x, "Repair belongs under the sliders, not in options");
-            for label in ["Worst but small", "Fast but big", "Big file", "(CRF23)", "(fast)"] {
-                let caption = find(label);
-                assert!(repair_heading.pos.y > caption.pos.y + caption.galley.size().y);
-            }
+            assert!((repair_heading.pos.x - resolution.pos.x).abs() <= 2.0,
+                "Repair belongs in the right column under Output settings");
+            assert!(repair_heading.pos.y > find("Remove sound").pos.y);
             let deflicker = find("Deflicker");
-            let denoise = find("Denoise");
             let deshake = find("Deshake");
-            assert!((deflicker.pos.y - denoise.pos.y).abs() <= 1.0);
+            let denoise = find("Denoise");
+            let rotation_label = find("Rotation");
             assert!(deshake.pos.y > deflicker.pos.y);
-            assert!(denoise.pos.x > deflicker.pos.x);
+            assert!(denoise.pos.y > deshake.pos.y);
+            assert!(rotation_label.pos.y > denoise.pos.y);
             assert!((deshake.pos.x - deflicker.pos.x).abs() <= 1.0);
-            for text in [repair_heading, deflicker, denoise, deshake] {
-                assert!(text.pos.x + text.galley.size().x < resolution.pos.x);
+            assert!((denoise.pos.x - deflicker.pos.x).abs() <= 1.0);
+            for text in [repair_heading, deflicker, deshake, denoise, rotation_label] {
+                assert!(text.pos.x + text.galley.size().x <= size[0] - 8.0);
             }
             assert!(!texts.iter().any(|text| {
                 matches!(text.galley.job.text.as_str(),
@@ -2044,7 +2420,7 @@ mod tests {
         let output = ctx.run(egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(crate::INITIAL_WINDOW_SIZE[0], crate::INITIAL_WINDOW_SIZE[1]),
+                egui::vec2(crate::INITIAL_WINDOW_SIZE[0], 1100.0),
             )),
             ..Default::default()
         }, |ctx| app.show(ctx));
@@ -2060,6 +2436,14 @@ mod tests {
         assert!(labels.contains(&"AV2-SDR-8BIT-4:2:0"));
         assert!(labels.contains(&"+ Add preset"));
         assert!(labels.contains(&"Output formats shown on front page"));
+        assert!(labels.contains(&"Output resolutions shown on front page"));
+        assert!(labels.contains(&"Create resolution preset"));
+        assert!(labels.contains(&"+ Add resolution"));
+        assert!(labels.contains(&"Same as original"));
+        assert!(labels.contains(&"1440p"));
+        assert!(labels.contains(&"4K"));
+        assert!(labels.contains(&"3 / 9"));
+        assert!(labels.contains(&"5 / 9"));
         assert!(labels.contains(&"Hardware & FFmpeg Diagnostics"));
         // Front-page controls should not be duplicated inside Settings.
         assert!(!labels.contains(&"Custom resolution"));
@@ -2076,26 +2460,28 @@ mod tests {
             },
         );
         assert_eq!(preset.name, "AV2-HDR10-10BIT-4:4:4");
+        assert!(preset.enabled);
         assert!(app.visible_formats.add_preset(preset.clone()));
         app.active_preset = Some(preset.name.clone());
         preset.apply_to(&mut app.conversion);
+        app.conversion.rotation = crate::settings::VideoRotation::Cw90;
 
-        // Verify the added preset row and its Active/Remove buttons stay inside the viewport.
+        // Verify the added preset row checkbox label and Remove button stay inside the viewport.
         let list_output = ctx.run(egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(crate::INITIAL_WINDOW_SIZE[0], crate::INITIAL_WINDOW_SIZE[1]),
+                egui::vec2(crate::INITIAL_WINDOW_SIZE[0], 1100.0),
             )),
             ..Default::default()
         }, |ctx| app.show(ctx));
-        let mut saw_active = false;
+        let mut saw_preset = false;
         let mut saw_remove = false;
         for clipped in &list_output.shapes {
             if let egui::epaint::Shape::Text(text) = &clipped.shape {
                 let right = text.pos.x + text.galley.rect.right();
-                if text.galley.job.text == "Active" {
-                    assert!(right <= crate::INITIAL_WINDOW_SIZE[0], "Active button clipped: {right}");
-                    saw_active = true;
+                if text.galley.job.text == "AV2-HDR10-10BIT-4:4:4" {
+                    assert!(right <= crate::INITIAL_WINDOW_SIZE[0], "Preset label clipped: {right}");
+                    saw_preset = true;
                 }
                 if text.galley.job.text == "Remove" {
                     assert!(right <= crate::INITIAL_WINDOW_SIZE[0], "Remove button clipped: {right}");
@@ -2103,7 +2489,7 @@ mod tests {
                 }
             }
         }
-        assert!(saw_active && saw_remove, "Preset row action buttons must render visibly");
+        assert!(saw_preset && saw_remove, "Preset row checkbox and Remove button must render visibly");
 
         let directory = std::env::temp_dir().canonicalize().unwrap();
         let plan = crate::conversion::ConversionPlan {
@@ -2118,6 +2504,7 @@ mod tests {
         assert!(args.windows(2).any(|p| p == ["-color_primaries", "bt2020"]));
         assert!(args.windows(2).any(|p| p == ["-color_trc", "smpte2084"]));
         assert!(args.windows(2).any(|p| p == ["-colorspace", "bt2020nc"]));
+        assert!(args.windows(2).any(|p| p[0] == "-vf" && p[1].to_string_lossy().contains("transpose=1")));
 
         // Switching back to built-in H.264 clears active_preset and resets color to SDR 8-bit 4:2:0.
         app.active_preset = None;
@@ -2140,19 +2527,19 @@ mod tests {
         let mut app = ConverterApp::default();
         let ctx = egui::Context::default();
         let sizes = [
-            [600.0, 640.0],
-            [615.0, 645.0],
-            [630.0, 665.0],
-            [680.0, 720.0],
+            [600.0, 720.0],
+            [615.0, 725.0],
+            [630.0, 745.0],
+            [680.0, 780.0],
             [820.0, 840.0],
             [900.0, 900.0],
-            [640.0, 650.0],
-            [600.0, 640.0],
+            [640.0, 730.0],
+            [600.0, 720.0],
         ];
         let tracked_all = [
             "Output settings",
             "Output resolution (downscale only)",
-            "No change",
+            "Same as original",
             "Output format",
             "H.264",
             "Processing unit",
@@ -2163,6 +2550,8 @@ mod tests {
             "Speed",
             "Size",
             "Repair",
+            "Rotation",
+            "0°",
             "Idle",
             "Copy log",
             "Clear log",
@@ -2277,7 +2666,7 @@ mod tests {
             JobPhase::Queued, JobPhase::Running, JobPhase::Completed,
             JobPhase::Skipped, JobPhase::Failed, JobPhase::Cancelled,
         ];
-        let jobs: Vec<JobView> = phases.into_iter().cycle().take(30).enumerate().map(|(index, phase)| JobView {
+        let jobs: Vec<JobView> = phases.into_iter().cycle().take(42).enumerate().map(|(index, phase)| JobView {
             id: index as u64,
             input: PathBuf::from(format!("sample {index}.mov")),
             output: None,
@@ -2478,6 +2867,10 @@ mod tests {
         assert!(app.visible_formats.set_enabled(OutputFormat::H264, false));
         app.active_preset = Some(preset.name.clone());
         preset.apply_to(&mut app.conversion);
+        let res_preset = ResolutionPreset::from_dimensions(Some("1440p"), 2560, 1440);
+        assert!(app.visible_resolutions.add_preset(res_preset.clone()));
+        app.active_resolution_preset = Some(res_preset.name.clone());
+        app.conversion.resolution = res_preset.to_output_resolution();
         app.save_persisted_settings();
         assert_eq!(app.settings_notice, None);
         assert!(path.exists());
@@ -2489,6 +2882,9 @@ mod tests {
         assert_eq!(reloaded.visible_formats.presets(), &[preset]);
         assert_eq!(reloaded.active_preset.as_deref(), Some("AV2-SDR-8BIT-4:2:0"));
         assert_eq!(reloaded.conversion.custom_encoder.as_deref(), Some("libaom-av2"));
+        assert_eq!(reloaded.visible_resolutions.presets(), &[res_preset]);
+        assert_eq!(reloaded.active_resolution_preset.as_deref(), Some("1440p"));
+        assert_eq!(reloaded.conversion.resolution, OutputResolution::custom(2560, 1440));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

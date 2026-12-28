@@ -96,7 +96,7 @@ try {
         & cargo test --offline --locked --bin converter
         if ($LASTEXITCODE -ne 0) { throw "Binary unit tests failed (exit $LASTEXITCODE)" }
 
-        & cargo test --offline --locked --lib -- app:: settings:: settings_store:: ui_style:: ffmpeg_encoders:: encoding:: conversion_profiles:: repair::tests::deshake_final_targets_use_precrop_dimensions_and_even_rounding_without_padding
+        & cargo test --offline --locked --lib -- app:: settings:: settings_store:: gpu_service:: ui_style:: ffmpeg_encoders:: encoding:: conversion_profiles:: repair::tests::deshake_final_targets_use_precrop_dimensions_and_even_rounding_without_padding
         if ($LASTEXITCODE -ne 0) { throw "Library unit tests failed (exit $LASTEXITCODE)" }
     }
 

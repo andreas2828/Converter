@@ -1,17 +1,32 @@
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-use crate::conversion_profiles::{probe_codec, probe_profile_for, ConversionProfileKey};
+use crate::conversion_profiles::{
+    probe_codec_with_color, probe_profile_for_color, ConversionProfileKey,
+};
 use crate::ffmpeg::VerifiedFfmpeg;
 use crate::gpu::{GpuBrand, GpuReport};
-use crate::settings::{conversion_controls::LinkedControls, OutputFormat};
+use crate::settings::{conversion_controls::LinkedControls, ColorSettings, HdrMode, OutputFormat};
 
 type ProbeReply = Result<GpuReport, String>;
+
+fn normalize_probe_color(color: ColorSettings) -> ColorSettings {
+    ColorSettings {
+        chroma: color.chroma,
+        bit_depth: color.effective_bit_depth(),
+        hdr: match color.hdr {
+            // Preserve emits no explicit HDR signaling flags, matching SDR for encoder probing.
+            HdrMode::Preserve => HdrMode::Sdr,
+            other => other,
+        },
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ProbeKey {
     executable: VerifiedFfmpeg,
     format: OutputFormat,
+    color: ColorSettings,
     profile: Option<ConversionProfileKey>,
 }
 
@@ -28,6 +43,7 @@ pub struct GpuService {
     active: Option<ActiveProbe>,
     report: Option<GpuReport>,
     error: Option<String>,
+    cache: Vec<(ProbeKey, GpuReport)>,
 }
 
 impl GpuService {
@@ -36,8 +52,20 @@ impl GpuService {
     }
 
     pub fn select_format(&mut self, executable: Option<VerifiedFfmpeg>, format: OutputFormat) {
+        self.select_format_with_color(executable, format, ColorSettings::default());
+    }
+
+    pub fn select_format_with_color(
+        &mut self,
+        executable: Option<VerifiedFfmpeg>,
+        format: OutputFormat,
+        color: ColorSettings,
+    ) {
         self.select_key(executable.map(|executable| ProbeKey {
-            executable, format, profile: None,
+            executable,
+            format,
+            color: normalize_probe_color(color),
+            profile: None,
         }));
     }
 
@@ -48,14 +76,27 @@ impl GpuService {
     ) {
         let profile = ConversionProfileKey::from_controls(controls);
         self.select_key(executable.map(|executable| ProbeKey {
-            executable, format: OutputFormat::H264, profile: Some(profile),
+            executable,
+            format: OutputFormat::H264,
+            color: ColorSettings::default(),
+            profile: Some(profile),
         }));
     }
 
     fn select_key(&mut self, requested: Option<ProbeKey>) {
         if self.requested != requested {
+            let exe_changed = self.requested.as_ref().map(|k| &k.executable)
+                != requested.as_ref().map(|k| &k.executable);
+            if exe_changed {
+                self.cache.clear();
+            }
             self.requested = requested;
             self.invalidate();
+            if let Some(key) = &self.requested {
+                if let Some((_, cached)) = self.cache.iter().find(|(k, _)| k == key) {
+                    self.report = Some(cached.clone());
+                }
+            }
         }
     }
 
@@ -80,7 +121,21 @@ impl GpuService {
     pub fn backends_for_format(
         &self, executable: &VerifiedFfmpeg, format: OutputFormat,
     ) -> Vec<GpuBrand> {
-        if self.requested.as_ref().is_some_and(|key| key.format == format) {
+        self.backends_for_format_and_color(executable, format, ColorSettings::default())
+    }
+
+    pub fn backends_for_format_and_color(
+        &self,
+        executable: &VerifiedFfmpeg,
+        format: OutputFormat,
+        color: ColorSettings,
+    ) -> Vec<GpuBrand> {
+        let normalized = normalize_probe_color(color);
+        if self
+            .requested
+            .as_ref()
+            .is_some_and(|key| key.format == format && key.color == normalized)
+        {
             self.backends_for(executable)
         } else {
             Vec::new()
@@ -90,7 +145,25 @@ impl GpuService {
     pub fn is_settled_for_format(
         &self, executable: &VerifiedFfmpeg, format: OutputFormat, controls: &LinkedControls,
     ) -> bool {
-        self.requested.as_ref().is_some_and(|key| key.format == format)
+        self.is_settled_for_format_and_color(
+            executable,
+            format,
+            ColorSettings::default(),
+            controls,
+        )
+    }
+
+    pub fn is_settled_for_format_and_color(
+        &self,
+        executable: &VerifiedFfmpeg,
+        format: OutputFormat,
+        color: ColorSettings,
+        controls: &LinkedControls,
+    ) -> bool {
+        let normalized = normalize_probe_color(color);
+        self.requested
+            .as_ref()
+            .is_some_and(|key| key.format == format && key.color == normalized)
             && self.is_settled_for(executable, controls)
     }
 
@@ -117,6 +190,7 @@ impl GpuService {
         let expected = ProbeKey {
             executable: executable.clone(),
             format: self.requested.as_ref().map(|key| key.format).unwrap_or_default(),
+            color: self.requested.as_ref().map(|key| key.color).unwrap_or_default(),
             profile: self.requested.as_ref().and_then(|key| key.profile)
                 .map(|_| ConversionProfileKey::from_controls(controls)),
         };
@@ -126,6 +200,7 @@ impl GpuService {
     }
 
     pub fn recheck(&mut self) {
+        self.cache.clear();
         self.invalidate();
     }
 
@@ -143,7 +218,17 @@ impl GpuService {
             return;
         }
         match result {
-            Ok(report) if report.executable == key.executable => self.report = Some(report),
+            Ok(report) if report.executable == key.executable => {
+                if let Some(slot) = self.cache.iter_mut().find(|(k, _)| *k == key) {
+                    slot.1 = report.clone();
+                } else {
+                    if self.cache.len() >= 32 {
+                        self.cache.remove(0);
+                    }
+                    self.cache.push((key, report.clone()));
+                }
+                self.report = Some(report);
+            }
             Ok(_) => self.error = Some("GPU probe returned a mismatched executable".to_owned()),
             Err(error) => self.error = Some(error.chars().take(2048).collect()),
         }
@@ -161,9 +246,18 @@ impl GpuService {
         match thread::Builder::new().name("gpu-encoder-probes".to_owned()).spawn(move || {
             let result = std::panic::catch_unwind(|| {
                 if let Some(profile) = worker_key.profile {
-                    probe_profile_for(&worker_key.executable, worker_key.format, profile)
+                    probe_profile_for_color(
+                        &worker_key.executable,
+                        worker_key.format,
+                        profile,
+                        worker_key.color,
+                    )
                 } else {
-                    probe_codec(&worker_key.executable, worker_key.format)
+                    probe_codec_with_color(
+                        &worker_key.executable,
+                        worker_key.format,
+                        worker_key.color,
+                    )
                 }
             }).unwrap_or_else(|_| Err("GPU probe worker stopped unexpectedly".to_owned()));
             let _ = sender.send(result);
@@ -481,5 +575,57 @@ mod tests {
         assert!(service.is_settled_for(&executable, &controls));
         service.poll();
         assert!(!service.is_busy());
+    }
+
+    #[test]
+    fn changing_color_settings_reprobes_gpu_and_caches_completed_results() {
+        use crate::settings::{BitDepth, ChromaSubsampling};
+        let executable = verified("color-probe.exe");
+        let controls = LinkedControls::default();
+        let mut service = GpuService::default();
+
+        // Standard 8-bit 4:2:0 HEVC succeeds on NVIDIA.
+        let sdr = ColorSettings::default();
+        service.select_format_with_color(Some(executable.clone()), OutputFormat::Hevc, sdr);
+        begin(&mut service).send(Ok(report(executable.clone()))).unwrap();
+        service.collect();
+        assert_eq!(
+            service.backends_for_format_and_color(&executable, OutputFormat::Hevc, sdr),
+            vec![GpuBrand::Nvidia]
+        );
+
+        // Switching to 10-bit 4:2:2 invalidates proof and probes separately.
+        let hevc_422 = ColorSettings {
+            chroma: ChromaSubsampling::Yuv422,
+            bit_depth: BitDepth::Bit10,
+            hdr: HdrMode::Preserve,
+        };
+        service.select_format_with_color(Some(executable.clone()), OutputFormat::Hevc, hevc_422);
+        assert!(service.report().is_none());
+        assert!(!service.is_settled_for_format_and_color(&executable, OutputFormat::Hevc, hevc_422, &controls));
+        let failed_422 = GpuReport {
+            executable: executable.clone(),
+            inventory: AdapterInventory::default(),
+            encoders: vec![EncoderProbe {
+                brand: GpuBrand::Nvidia,
+                result: ProbeResult::Failed("4:2:2 unsupported".to_owned()),
+            }],
+        };
+        begin(&mut service).send(Ok(failed_422)).unwrap();
+        service.collect();
+        assert!(service.is_settled_for_format_and_color(&executable, OutputFormat::Hevc, hevc_422, &controls));
+        assert!(service.backends_for_format_and_color(&executable, OutputFormat::Hevc, hevc_422).is_empty());
+
+        // Switching back to 8-bit 4:2:0 HEVC hits the session cache immediately.
+        service.select_format_with_color(Some(executable.clone()), OutputFormat::Hevc, sdr);
+        assert!(service.is_settled_for_format_and_color(&executable, OutputFormat::Hevc, sdr, &controls));
+        assert_eq!(
+            service.backends_for_format_and_color(&executable, OutputFormat::Hevc, sdr),
+            vec![GpuBrand::Nvidia]
+        );
+
+        // Recheck clears the cache so everything is re-probed fresh.
+        service.recheck();
+        assert!(service.report().is_none());
     }
 }

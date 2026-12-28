@@ -167,6 +167,12 @@ fn resolution_filter_for_backend(resolution: OutputResolution, cuda: bool) -> St
         OutputResolution::P1080 => format!(
             "{scaler}=w='min(iw,if(gte(iw,ih),1920,1080))':h='min(ih,if(gte(iw,ih),1080,1920))':force_original_aspect_ratio=decrease:{interpolation}"
         ),
+        OutputResolution::P1440 => format!(
+            "{scaler}=w='min(iw,if(gte(iw,ih),2560,1440))':h='min(ih,if(gte(iw,ih),1440,2560))':force_original_aspect_ratio=decrease:{interpolation}"
+        ),
+        OutputResolution::P2160 => format!(
+            "{scaler}=w='min(iw,if(gte(iw,ih),3840,2160))':h='min(ih,if(gte(iw,ih),2160,3840))':force_original_aspect_ratio=decrease:{interpolation}"
+        ),
         OutputResolution::Custom { width, height } => {
             let width = width.clamp(
                 crate::settings::CUSTOM_RESOLUTION_MIN,
@@ -250,11 +256,12 @@ pub fn cpu_arguments(
         plan.settings.color.cpu_pix_fmt()
     };
     arguments.extend(["-pix_fmt", pix_fmt, "-vf"].into_iter().map(OsString::from));
-    arguments.push(OsString::from(crate::repair::filter_chain_with_color(
+    arguments.push(OsString::from(crate::repair::filter_chain_with_options(
         &plan.settings.repair,
         plan.settings.resolution,
         false,
         plan.settings.color,
+        plan.settings.rotation,
     )?));
     arguments.extend(
         plan.settings

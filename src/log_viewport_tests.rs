@@ -31,13 +31,29 @@ fn application_empty_log_reaches_status_with_a_small_stable_margin_after_scroll_
     let mut app = ConverterApp::default();
     let ctx = egui::Context::default();
     let mut previous_large_height = 0.0;
-    for size in [[600.0, 640.0], [900.0, 1100.0], [600.0, 640.0]] {
+    for size in [crate::MINIMUM_WINDOW_SIZE, [900.0, 1100.0], crate::MINIMUM_WINDOW_SIZE] {
         let draw = |app: &mut ConverterApp, events| ctx.run(egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO, egui::vec2(size[0], size[1]),
             )),
             events, ..Default::default()
         }, |ctx| app.show(ctx));
+        // Before any scrolling, the info window must already sit cleanly above the status bar.
+        let initial = draw(&mut app, Vec::new());
+        let (empty_init, clip_init) = text_rect(&initial, "No files queued.");
+        let (footer_init, _) = text_rect(&initial,
+            "Local video conversion; media work requires a validated FFmpeg.");
+        assert!(empty_init.intersects(clip_init));
+        let initial_margin = footer_init.top() - clip_init.bottom();
+        assert!(
+            (6.0..=20.0).contains(&initial_margin),
+            "Info box bottom should sit tightly above status bar (got margin {initial_margin} at {size:?})"
+        );
+        assert!(
+            clip_init.height() >= 95.0,
+            "Default minimum height should show multiple info rows (got {} at {size:?})",
+            clip_init.height()
+        );
         for _ in 0..8 {
             let _ = draw(&mut app, wheel(egui::pos2(size[0] - 30.0, 180.0)));
         }
@@ -49,7 +65,7 @@ fn application_empty_log_reaches_status_with_a_small_stable_margin_after_scroll_
                 "Local video conversion; media work requires a validated FFmpeg.");
             assert!(empty.intersects(clip), "Empty log must be reachable");
             let margin = footer.top() - clip.bottom();
-            assert!((6.0..=28.0).contains(&margin), "Unexpected footer margin {margin}, {size:?}");
+            assert!((6.0..=20.0).contains(&margin), "Unexpected footer margin {margin}, {size:?}");
             if let Some(before) = last {
                 let before: egui::Rect = before;
                 assert!((clip.top() - before.top()).abs() <= 1.0);

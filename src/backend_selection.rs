@@ -140,12 +140,19 @@ impl super::ConverterApp {
             (Vec::new(), false)
         } else {
             let available = self.ffmpeg.verified().map(|ffmpeg| {
-                self.gpu.backends_for_format(ffmpeg, self.conversion.output_format)
+                self.gpu.backends_for_format_and_color(
+                    ffmpeg,
+                    self.conversion.output_format,
+                    self.conversion.color,
+                )
             }).unwrap_or_default();
             let checking = self.ffmpeg.is_busy() || self.gpu.is_busy()
                 || self.ffmpeg.verified().is_some_and(|ffmpeg| {
-                    !self.gpu.is_settled_for_format(
-                        ffmpeg, self.conversion.output_format, &self.conversion.controls,
+                    !self.gpu.is_settled_for_format_and_color(
+                        ffmpeg,
+                        self.conversion.output_format,
+                        self.conversion.color,
+                        &self.conversion.controls,
                     )
                 });
             (available, checking)

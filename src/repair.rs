@@ -89,6 +89,12 @@ fn deshake_resize_filter(
         OutputResolution::P1080 => format!(
             "min(1,min(1920/max({original_width},{original_height}),1080/min({original_width},{original_height})))"
         ),
+        OutputResolution::P1440 => format!(
+            "min(1,min(2560/max({original_width},{original_height}),1440/min({original_width},{original_height})))"
+        ),
+        OutputResolution::P2160 => format!(
+            "min(1,min(3840/max({original_width},{original_height}),2160/min({original_width},{original_height})))"
+        ),
         OutputResolution::Custom { width, height } => {
             let width = width.clamp(
                 crate::settings::CUSTOM_RESOLUTION_MIN,
@@ -129,6 +135,22 @@ pub fn filter_chain_with_color(
     cuda: bool,
     color: crate::settings::ColorSettings,
 ) -> Result<String, String> {
+    filter_chain_with_options(
+        repair,
+        resolution,
+        cuda,
+        color,
+        crate::settings::VideoRotation::Auto,
+    )
+}
+
+pub fn filter_chain_with_options(
+    repair: &RepairSettings,
+    resolution: OutputResolution,
+    cuda: bool,
+    color: crate::settings::ColorSettings,
+    rotation: crate::settings::VideoRotation,
+) -> Result<String, String> {
     repair.validate()?;
     // Preserve full 10-bit / 4:2:2 / 4:4:4 fidelity by avoiding 8-bit nv12 CUDA upload.
     let use_cuda = cuda && color.uses_default_8bit_420();
@@ -145,6 +167,9 @@ pub fn filter_chain_with_color(
             "hqdn3d={strength:.3}:{:.3}:{:.3}:{:.3}",
             strength * 0.75, strength * 1.5, strength * 1.125,
         ));
+    }
+    if let Some(rot) = rotation.vf_filter() {
+        filters.push(rot.to_owned());
     }
     if repair.deshake {
         let margin = repair.deshake_range;

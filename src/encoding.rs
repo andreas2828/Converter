@@ -45,11 +45,12 @@ pub fn conversion_arguments(
     video.extend(["-pix_fmt", pix_fmt].into_iter().map(OsString::from));
     if brand == GpuBrand::Nvidia {
         arguments[filter + 1] = OsString::from(
-            crate::repair::filter_chain_with_color(
+            crate::repair::filter_chain_with_options(
                 &plan.settings.repair,
                 plan.settings.resolution,
                 true,
                 plan.settings.color,
+                plan.settings.rotation,
             )?,
         );
     }
